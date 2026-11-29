@@ -5,8 +5,8 @@
 <h1 align="center">Smart Room</h1>
 
 <p align="center">
-  A macOS app that runs the lights of one room over the local network.<br>
-  WiZ bulbs and Yeelight strips, presets, two-light colour scenes, keyboard control,<br>
+  A macOS app that runs the lights of one room over the local network and Bluetooth.<br>
+  WiZ bulbs, Yeelight strips and a Bluetooth studio light, presets, two-light colour scenes, keyboard control,<br>
   and a Spotify scene that takes its colours from the album cover and moves with the beat.
 </p>
 
@@ -31,6 +31,7 @@ No account, no cloud, no API key. Nothing leaves the local network except the do
 ## What it does
 
 - **Finds the lights by itself.** WiZ lamps answer a broadcast on UDP 38899, Yeelight lamps a search on UDP 1982. Addresses are never stored; a lamp that gets a new one from DHCP is found again.
+- **Studio lights with a Bluetooth remote.** A white studio light that only listens to its remote (tested: Yongeer SL-300Pro) is added by pressing one button on the remote. From then on the Mac speaks to it as that remote does, and a press on the remote shows up on the light's card. Its card has brightness, white and four slow scenes in white.
 - **Presets for the whole room.** Day, Focus, Evening, Movie, Night, Dream: brightness and colour temperature (or a flow) for every light at once.
 - **Scenes for all lights together.** Eleven slow colour flows written for two lights, driven from one shared clock, so the lights drift apart, cross and meet again instead of mirroring each other.
 - **Per-light control.** Brightness, white from warm to cool, colour, softness, flow speed, the lamp's built-in scenes (WiZ), blink to find out which lamp is which.
@@ -53,6 +54,7 @@ No account, no cloud, no API key. Nothing leaves the local network except the do
 | `Sources/SmartRoom/Light.swift` | Light model, colour maths, presets, flows and scenes. |
 | `Sources/SmartRoom/WizTransport.swift`, `UDPSocket.swift` | WiZ local protocol: JSON datagrams on UDP 38899. |
 | `Sources/SmartRoom/Yeelight.swift` | Yeelight LAN control: search on UDP 1982, JSON lines on TCP 55443, and a budget that keeps under the lamp's command quota. |
+| `Sources/SmartRoom/StudioLight.swift` | Bluetooth studio light: the remote's packet format (whitening, signature, checksum), sending it as a list of service UUIDs, learning and mirroring the remote. |
 | `Sources/SmartRoom/Spotify.swift` | Asks the Spotify desktop app what is playing (AppleScript) and takes a palette from the cover. |
 | `Sources/SmartRoom/Beat.swift` | System audio tap, kick and tempo detection, the Soft / Medium / Strong show styles. |
 | `Sources/SmartRoom/SunSchedule.swift` | Sunrise and sunset from the system's time zone table. |
@@ -63,7 +65,7 @@ No account, no cloud, no API key. Nothing leaves the local network except the do
 | `Resources/icon/` | Script and Swift source that draw the app icon. |
 | `build.sh` | Builds the Swift package and wraps it into `build/Smart Room.app`. |
 
-One Swift package, one executable target, about 4,500 lines, no dependencies outside the system frameworks.
+One Swift package, one executable target, about 5,000 lines, no dependencies outside the system frameworks.
 
 ## Quickstart
 
@@ -80,13 +82,15 @@ On the lamps:
 
 - **WiZ**: the lamp has to be on the same network as the Mac. If it is not found, check that local communication is allowed in the WiZ app's settings.
 - **Yeelight**: switch on **LAN Control** for the lamp in the Yeelight app.
+- **Studio light**: click **Add a studio light with a Bluetooth remote…** at the bottom of the window and press any button on the light's remote within a minute, close to the Mac.
 
-macOS asks for up to three permissions, each the first time it is needed:
+macOS asks for up to four permissions, each the first time it is needed:
 
 | Permission | Why | Without it |
 |---|---|---|
 | Local network | Finding and controlling the lamps. | Nothing works. |
 | Automation → Spotify | Reading what is playing. | No Spotify scene. |
+| Bluetooth | Talking to a studio light and hearing its remote. Asked only once a studio light is added. | No studio light. |
 | System audio recording | Hearing the beat. Nothing is recorded or kept. | The Spotify scene glides through the cover's colours without reacting to the beat. |
 
 The app is signed ad hoc, so macOS may ask for these again after a rebuild.
@@ -124,6 +128,8 @@ For a keyboard with F13–F19, `Resources/karabiner/smart-room.json` is a Karabi
 </picture>
 
 **Flows.** A flow is a list of hues and a time per hue. Each running flow has one clock; each light has a place on it. A WiZ lamp is stepped four times a second with unacknowledged `setPilot` datagrams. A Yeelight lamp accepts too few commands for that, so it gets a target every two seconds and does the gliding itself (`set_rgb … smooth 2000`). Colours are blended the short way round the hue wheel, so a move from violet to red goes through pink and not through grey.
+
+**Studio light.** The lamp's remote broadcasts Bluetooth adverts in the format of the "FanLamp / LampSmart" family (described publicly by the [ha-ble-adv](https://github.com/NicoIIT/ha-ble-adv) project): service data of UUID `F008` with the remote's id, a press counter, a command and three arguments, whitened, signed with AES and closed with a CRC (macOS reports that UUID byte-swapped, as `08F0`). CoreBluetooth lets a Mac advertise only a list of service UUIDs, so each packet goes out as thirteen 16-bit UUIDs whose bytes land on air in the order the lamp reads. The lamp takes commands `0x10` on, `0x11` off and `0x21` with the cold and warm LED levels. A command is held on air for a fifth of a second (half a second for on and off), so the lamp follows about five changes a second; the last state is sent once more a second after it settles, since nothing tells whether it arrived. It is white only, so it takes part in the presets (brightness and colour temperature), keeps its white in the colour flows and the scenes for all lights, and has four scenes of its own that move only brightness and white: Breathe, Candle, Drift and Sunrise. Steps go out only when an LED level changes, one level at a time, at most five a second. In the Spotify scene a studio light in white lifts its brightness a little on each beat (5, 10 or 20 % by the show's style) and never flashes.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/scenes-dark.png">
@@ -174,6 +180,10 @@ defaults write local.smartroom.app sunLongitude -float 13.40
 ## Limitations
 
 - **Tested on one room.** One WiZ colour bulb (module `ESP25_SHRGB_01`) and one Yeelight Lightstrip 1S (model `strip6`, firmware 20), on macOS 27.2 with Swift 6.4. Other WiZ and Yeelight colour lamps speak the same protocols and should work; none were tried. More than two lights at once was never tried either.
+- **A studio light never answers.** Its card shows what the app or the remote last asked for; a change made with the buttons on the lamp itself, or a press the Mac didn't hear, is not seen. One lamp was tried: a Yongeer SL-300Pro with its own remote. Other lamps of the same remote family probably differ in device type and commands.
+- **A studio light's scenes move in small steps.** The lamp jumps to each level it is sent, and macOS puts a packet on air about every 180 ms, so a slow scene is a staircase of one-level steps; at low brightness a careful eye can see them.
+- **The studio remote's warmth buttons may be mirrored the wrong way round.** Which of its two step codes is warmer was not checked; brightness steps, on, off and the direct warm/cold buttons were.
+- **Only the studio remote's newer packet form is sent.** Its remote sends each press in two forms; the older one (manufacturer data) can't be advertised by a Mac, and as a list of UUIDs the lamp ignored it.
 - **No automated tests.** Everything was checked by running it against the lamps and reading the packet trace.
 - **The beat grid was checked in the logs, not on the lamps.** On the tracks it was run against, most detected kicks fell within one 10 ms hop of the grid. How long a lamp takes to show a command was not measured; that is what the timing slider is for.
 - **A Yeelight strip cannot hit every beat.** It refuses more than 60 commands a minute per connection, so its part is one move per bar or two. Letting it play a long sequence by itself (`start_cf` with 24 steps of 60 ms) made the strip's control port drop every connection until its power was pulled; the app uses `start_cf` only for a two-step blink.
@@ -182,7 +192,7 @@ defaults write local.smartroom.app sunLongitude -float 13.40
 - **Sun times are approximate by default.** Without coordinates the app uses the reference city of the time zone, which can move sunrise and sunset by about twenty minutes.
 - **Brightness is not balanced between hues.** A deep blue looks dimmer than an amber at the same setting.
 
-Not affiliated with Spotify, WiZ, Signify or Yeelight.
+Not affiliated with Spotify, WiZ, Signify, Yeelight or Yongeer.
 
 ## License
 
