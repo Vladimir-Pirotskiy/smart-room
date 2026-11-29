@@ -493,7 +493,7 @@ final class LightStore: ObservableObject {
             }
             // Capped so a sleeping Mac or a stalled timer resumes where it left off instead of jumping ahead.
             let elapsed = min(current.timeIntervalSince(clock.lastTick), 1)
-            flowClocks[id] = (clock.position + elapsed * pace(flow), current)
+            flowClocks[id] = (clock.position + elapsed * pace(flow) * (id == LightFlow.music.id ? musicPace : 1), current)
         }
 
         for (mac, run) in flowRuns where isLit(mac) {
@@ -506,11 +506,12 @@ final class LightStore: ObservableObject {
             update(mac) { $0.flowColor = color }
             // Never interleave with a user command that is still waiting to be sent or acknowledged.
             guard pending[mac] == nil, inflight[mac] == nil else { continue }
+            let softness = run.id == LightFlow.music.id ? musicSoftness(light) : light.softness
             switch light.kind {
             case .wiz:
-                if changed || lastFlowSoftness[mac] != light.softness {
-                    transport?.send(["method": "setPilot", "params": Self.colorParams(color, softness: light.softness, power: false)], to: light.ip)
-                    lastFlowSoftness[mac] = light.softness
+                if changed || lastFlowSoftness[mac] != softness {
+                    transport?.send(["method": "setPilot", "params": Self.colorParams(color, softness: softness, power: false)], to: light.ip)
+                    lastFlowSoftness[mac] = softness
                 }
             case .yeelight:
                 // Aimed at where the flow will be one interval from now; the lamp glides there by itself.
@@ -520,7 +521,7 @@ final class LightStore: ObservableObject {
                       current >= (stripBusyUntil[mac] ?? .distantPast)
                 else { continue }
                 let target = flow.color(at: position + interval * pace(flow), place: run.place)
-                let step = YeelightCodec.flowStep(to: target, softness: light.softness, seconds: interval)
+                let step = YeelightCodec.flowStep(to: target, softness: softness, seconds: interval)
                 // A step can wait; what the user asks for can't, so part of the lamp's allowance is kept for that.
                 if yeelight.send(mac, [(Self.yeelightCommandID, step.method, step.params)], reserve: 6) {
                     lastFlowStep[mac] = current
@@ -563,41 +564,172 @@ final class LightStore: ObservableObject {
     }
     private var beatsEnd: DispatchWorkItem?
 
-    /// The swell a kick sets off: 1 at its top, fading to 0. And how far the colours still have to
-    /// travel for the kicks so far, in hues.
+    /// The show's character and strength, chosen by the user.
     var showStyle = ShowStyle.medium
+    var showMode = ShowMode.pulse
+    var studioPart = StudioPart.auto
+    private var profile: ShowProfile { ShowProfile(showMode, showStyle) }
+    /// The swell a hit sets off: 1 at its top, fading to 0. And how far the colours still have to
+    /// travel for the hits so far, in hues.
     private var swell = 0.0
+    private var studioSwell = 0.0
     private var colourPush = 0.0
+    /// A snare's touch of white and a drop's burst of light, both 1 at the top and fading.
+    private var accent = 0.0
+    private var burst = 0.0
+    private var burstTicks = 0
+    private var beats = 0
+    /// How loud the song is against itself, 0...1: as heard, and as the lights show it, which follows slowly.
+    private var energyHeard: Double?
+    private var energyShown = 1.0
+    /// 1 while the beats are coming, 0 a few seconds after the last: the lights rest below the
+    /// brightness they were given only while there is a beat to rise from.
+    private var beating = 0.0
     private var lastKick = Date.distantPast
     private var swellTimer: Timer?
     private var lastSwellDimming: [String: Int] = [:]
+    private var lastSwellColor: [String: RGB] = [:]
     private var pulses = 0
 
-    /// The lights in the Spotify scene play different parts of the music.
-    ///
-    /// A beat (or a kick heard between beats, with less `strength`): a WiZ light swells — at once
-    /// to the top, then falling back to rest — and its colour moves on. How deep and how fast is
-    /// the show's style.
-    func musicHit(_ strength: Double) {
-        guard flowClocks[LightFlow.music.id] != nil else { return }
-        lastKick = Date()
-        colourPush += showStyle.push * strength
-        swell = max(swell, strength)
-        sendSwell()
+    /// How fast the Spotify scene's colours move, against their usual pace: with the song, in the
+    /// modes that follow its loudness.
+    private var musicPace: Double {
+        guard let heard = energyHeard else { return 1 }
+        return max(0.2, 1 + profile.energy * 2 * (heard - 0.6))
+    }
+
+    /// The softness a light plays the Spotify scene in: its own, or less while a mode that wants pure colour plays.
+    private func musicSoftness(_ light: Light) -> Int {
+        energyHeard == nil ? light.softness : min(light.softness, profile.softCap)
+    }
+
+    private func runShow() {
+        // Strips that are to flash on every hit are asked into their music mode; the others are let out of it.
+        let hits = profile.stripHits
+        for (mac, run) in flowRuns where run.id == LightFlow.music.id {
+            guard let light = lights.first(where: { $0.mac == mac }), light.kind == .yeelight else { continue }
+            if hits, light.isOn { yeelight.startMusic(mac) } else if yeelight.isStreaming(mac) { endStripHits(light) }
+        }
         if swellTimer == nil {
             swellTimer = Timer.scheduledTimer(withTimeInterval: 0.08, repeats: true) { [weak self] _ in self?.swellTick() }
         }
-        // When the beats stop coming, the lights go back to gliding at the brightness they were given.
+        // When the sound stops coming, the lights go back to gliding at the brightness they were given.
         beatsEnd?.cancel()
         let end = DispatchWorkItem { [weak self] in self?.musicBeatsEnded() }
         beatsEnd = end
         DispatchQueue.main.asyncAfter(deadline: .now() + 2.5, execute: end)
     }
 
+    /// The lights in the Spotify scene play different parts of the music.
+    ///
+    /// A hit, with less `strength` in a quiet passage. The colour lights answer as the mode says:
+    /// a WiZ light swells — at once to the top, then falling back to rest — and its colour moves
+    /// on. A studio light answers as its own part says.
+    func musicHit(_ strength: Double, _ hit: ShowHit) {
+        guard flowClocks[LightFlow.music.id] != nil else { return }
+        let profile = profile
+        lastKick = Date()
+        if hit == .beat { beats += 1 }
+        if hit != .offbeat || profile.offbeat, (studioPart.lift ?? profile.studioLift) > 0 { studioSwell = max(studioSwell, strength) }
+        let plays: Bool
+        switch hit {
+        case .beat: plays = profile.every > 0 && beats % profile.every == 0
+        case .offbeat: plays = profile.every > 0 && profile.offbeat
+        case .loose: plays = profile.every > 0
+        }
+        if plays {
+            if profile.snap, let clock = flowClocks[LightFlow.music.id] {
+                // Straight to the next colour.
+                flowClocks[LightFlow.music.id] = (clock.position.rounded(.down) + 1, clock.lastTick)
+            } else {
+                // Where colour is all a beat moves, it moves a whole step; a swell takes the song's loudness with it.
+                colourPush += profile.push * (profile.depth > 1 ? strength : 1)
+            }
+            if profile.depth > 1 { swell = max(swell, strength) }
+            if profile.stripHits { hitStrips(strength) }
+        }
+        runShow()
+        sendSwell()
+    }
+
+    /// A hit for the strips that are in their music mode: at once to the top in a colour two hues
+    /// ahead of the bulb's, then the strip itself falls back to rest. `hold` keeps it at the top first.
+    private func hitStrips(_ strength: Double, hold: Bool = false) {
+        guard let flow = LightFlow.named(LightFlow.music.id), let position = flowClocks[flow.id]?.position else { return }
+        let profile = profile, now = Date()
+        for (mac, run) in flowRuns where run.id == flow.id && yeelight.isStreaming(mac) {
+            guard let light = lights.first(where: { $0.mac == mac }), light.isOn, pending[mac] == nil, inflight[mac] == nil else { continue }
+            let depth = profile.depth
+            let high = min(100, Double(light.dimming) * depth.squareRoot()), low = max(1, high / depth * profile.dark)
+            let top = max(1, Int((low + (high - low) * strength).rounded()))
+            stripTurn[mac, default: 0] += 1
+            let color = flow.color(at: position.rounded(.down) + 2 + Double(stripTurn[mac, default: 0] % 2), place: 0)
+            update(mac) { $0.flowColor = color }
+            // How long the fall takes: until a tenth of the hit is left, as on the bulbs.
+            let fall = Int((log(0.1) / log(profile.fall) * 80).rounded())
+            var commands: [(method: String, params: [Any])] = [
+                ("set_rgb", [YeelightCodec.rgbValue(color, softness: musicSoftness(light)), "sudden", 0]),
+                ("set_bright", [hold ? 100 : top, "sudden", 0]),
+            ]
+            commands.append(("set_bright", [Int(low.rounded()), "smooth", hold ? 1500 : max(fall, 60)]))
+            guard yeelight.stream(mac, commands) else { continue }
+            stripLevel[mac] = low / 100
+            stripBusyUntil[mac] = now.addingTimeInterval(4)
+            pulsing.insert(mac)
+        }
+    }
+
+    /// A strip leaves its music mode and goes back to the brightness it was given.
+    private func endStripHits(_ light: Light) {
+        _ = yeelight.stream(light.mac, [("set_bright", [light.dimming, "smooth", 600])])
+        yeelight.stopMusic(light.mac)
+        stripLevel[light.mac] = nil
+        stripBusyUntil[light.mac] = nil
+    }
+
+    /// Twice a second while the music sounds: how loud it is against itself.
+    func musicEnergy(_ intensity: Double) {
+        guard let flow = LightFlow.named(LightFlow.music.id), flowClocks[flow.id] != nil else { return }
+        if energyHeard == nil { energyShown = intensity }
+        energyHeard = intensity
+        runShow()
+        // Without beats to move on, a strip follows the song's loudness whenever it has changed enough.
+        guard profile.every == 0 else { return }
+        let now = Date()
+        for (mac, run) in flowRuns where run.id == flow.id {
+            guard let light = lights.first(where: { $0.mac == mac }), light.kind == .yeelight, light.isOn, light.isOnline(now: now),
+                  pending[mac] == nil, inflight[mac] == nil,
+                  now.timeIntervalSince(stripLevelAt[mac] ?? .distantPast) >= 3
+            else { continue }
+            _ = levelStrip(light, intensity: intensity, glide: 2.5, now: now)
+        }
+    }
+
+    /// A snare: a touch of white on the colour lights.
+    func musicAccent(_ strength: Double) {
+        guard flowClocks[LightFlow.music.id] != nil, profile.accent > 0 else { return }
+        accent = max(accent, strength)
+        runShow()
+        sendSwell()
+    }
+
+    /// The song takes off: every light jumps towards full and falls back, in a colour from further on.
+    func musicDrop() {
+        guard let flow = LightFlow.named(LightFlow.music.id), let clock = flowClocks[flow.id], profile.burst > 0 else { return }
+        burst = 1
+        burstTicks = 0
+        flowClocks[flow.id] = (clock.position.rounded(.down) + 2, clock.lastTick)
+        runShow()
+        sendSwell()
+        hitStrips(1, hold: true)
+        stepStrips(flow, now: Date(), glide: 0.05, spacing: 0.4, intensity: 1, colourOnly: true)
+    }
+
     /// A kick while there is no steady pulse: light strips take a new colour on one now and then.
     func musicStripsLoose(intensity: Double) {
         guard let flow = LightFlow.named(LightFlow.music.id) else { return }
-        stepStrips(flow, now: Date(), glide: showStyle.stripGlide, spacing: max(showStyle.stripEvery, 1.8), intensity: intensity)
+        let profile = profile
+        stepStrips(flow, now: Date(), glide: profile.stripGlide, spacing: max(profile.stripEvery, 1.8), intensity: intensity)
     }
 
     /// A beat of the steady pulse, `period` seconds long. A light strip moves to a colour from
@@ -606,37 +738,45 @@ final class LightStore: ObservableObject {
     func musicPulse(period: Double, intensity: Double) {
         guard let flow = LightFlow.named(LightFlow.music.id) else { return }
         pulses += 1
-        let style = showStyle
-        let every = [2, 4, 8, 16].first { Double($0) * period >= style.stripEvery } ?? 16
-        if pulses % every == 0 { stepStrips(flow, now: Date(), glide: min(period * Double(every) * 0.5, style.stripGlide), spacing: 1.5, intensity: intensity) }
+        let profile = profile
+        let every = [2, 4, 8, 16].first { Double($0) * period >= profile.stripEvery } ?? 16
+        if pulses % every == 0 { stepStrips(flow, now: Date(), glide: min(period * Double(every) * 0.5, profile.stripGlide), spacing: 1.5, intensity: intensity) }
+    }
+
+    /// Sets a strip's brightness for how loud the music is, if that has changed enough since it
+    /// was last set: a strip in a quiet passage sits at about half of what the user chose.
+    private func levelStrip(_ light: Light, intensity: Double, glide: Double, now: Date) -> Bool {
+        let mac = light.mac
+        let level = 1 - max(profile.energy, 0.5) * (1 - intensity)
+        guard abs(level - (stripLevel[mac] ?? 1)) > 0.2 else { return false }
+        let bright = max(1, Int((Double(light.dimming) * level).rounded()))
+        guard yeelight.send(mac, [(Self.yeelightCommandID, "set_bright", [bright, "smooth", Int(glide * 1000)])], reserve: 6) else { return false }
+        stripLevel[mac] = level
+        stripLevelAt[mac] = now
+        pulsing.insert(mac)
+        return true
     }
 
     /// A strip's turn. Usually a new colour; when the music has grown much louder or quieter since
-    /// the strip's brightness was last set, the turn goes to its brightness instead — a strip in a
-    /// quiet passage sits at about half of what the user chose.
-    private func stepStrips(_ flow: LightFlow, now: Date, glide: Double, spacing: Double, intensity: Double) {
+    /// the strip's brightness was last set, the turn goes to its brightness instead.
+    private func stepStrips(_ flow: LightFlow, now: Date, glide: Double, spacing: Double, intensity: Double, colourOnly: Bool = false) {
         guard let position = flowClocks[flow.id]?.position else { return }
         for (mac, run) in flowRuns where run.id == flow.id {
+            // A strip in its music mode is played hit by hit instead.
             guard let light = lights.first(where: { $0.mac == mac }), light.kind == .yeelight, light.isOn, light.isOnline(now: now),
-                  pending[mac] == nil, inflight[mac] == nil,
+                  pending[mac] == nil, inflight[mac] == nil, !yeelight.isStreaming(mac),
                   now.timeIntervalSince(lastFlowStep[mac] ?? .distantPast) >= spacing
             else { continue }
-            let level = 0.5 + 0.5 * intensity
-            if abs(level - (stripLevel[mac] ?? 1)) > 0.2 {
-                let bright = max(1, Int((Double(light.dimming) * level).rounded()))
-                if yeelight.send(mac, [(Self.yeelightCommandID, "set_bright", [bright, "smooth", 900])], reserve: 6) {
-                    stripLevel[mac] = level
-                    lastFlowStep[mac] = now
-                    stripBusyUntil[mac] = now.addingTimeInterval(4)
-                    pulsing.insert(mac)
-                }
+            if !colourOnly, levelStrip(light, intensity: intensity, glide: 0.9, now: now) {
+                lastFlowStep[mac] = now
+                stripBusyUntil[mac] = now.addingTimeInterval(4)
                 continue
             }
             stripTurn[mac, default: 0] += 1
             // Two hues ahead of the bulb, and a hue further at every turn: never the bulb's own colour.
             let color = flow.color(at: position.rounded() + 2 + Double(stripTurn[mac, default: 0] % 2), place: 0)
             update(mac) { $0.flowColor = color }
-            let step = YeelightCodec.flowStep(to: color, softness: light.softness, seconds: glide)
+            let step = YeelightCodec.flowStep(to: color, softness: musicSoftness(light), seconds: glide)
             if yeelight.send(mac, [(Self.yeelightCommandID, step.method, step.params)], reserve: 6) {
                 lastFlowStep[mac] = now
                 stripBusyUntil[mac] = now.addingTimeInterval(4)
@@ -645,15 +785,26 @@ final class LightStore: ObservableObject {
     }
 
     private var stripTurn: [String: Int] = [:]
-    /// The share of its brightness each strip was last set to for the music.
+    /// The share of its brightness each strip was last set to for the music, and when.
     private var stripLevel: [String: Double] = [:]
+    private var stripLevelAt: [String: Date] = [:]
     /// While a strip is following the music, the flow's own slow steps leave it alone.
     private var stripBusyUntil: [String: Date] = [:]
 
     private func swellTick() {
-        swell *= showStyle.fall
+        let profile = profile
+        swell *= profile.fall
+        studioSwell *= studioPart.fall ?? profile.fall
+        accent *= 0.5
+        burst *= 0.88
+        burstTicks += 1
+        if swell < 0.01 { swell = 0 }
+        if studioSwell < 0.01 { studioSwell = 0 }
+        if accent < 0.02 { accent = 0 }
+        if burst < 0.02 { burst = 0 }
+        if let heard = energyHeard { energyShown += (heard - energyShown) * 0.06 }
+        beating += ((Date().timeIntervalSince(lastKick) < 2.5 ? 1 : 0) - beating) * 0.15
         sendSwell()
-        if swell < 0.01, colourPush < 0.01, Date().timeIntervalSince(lastKick) > 1 { endSwell() }
     }
 
     private func sendSwell() {
@@ -662,39 +813,72 @@ final class LightStore: ObservableObject {
             endSwell()
             return
         }
+        let profile = profile
         let move = colourPush * 0.4
         colourPush -= move
         let position = clock.position + move
         flowClocks[id] = (position, clock.lastTick)
-        // A studio light in plain white breathes with the beat: a small lift, never a flash.
+        let flash = burst * profile.burst
+        // A studio light in plain white breathes with the beat: a small lift, and a larger one on
+        // a drop. How much is the mode's choice or the light's own part; a still one is left alone.
+        let lift = studioPart.lift ?? profile.studioLift, studioFlash = burst * (studioPart.burst ?? profile.burst)
         for light in lights where light.kind == .studio && light.isOn && light.isOnline(now: now) && pending[light.mac] == nil {
-            guard case .white = light.mode else { continue }
-            let lift = [ShowStyle.soft: 0.05, .medium: 0.10, .strong: 0.20][showStyle] ?? 0.10
-            let top = min(100, Double(light.dimming) * (1 + lift)), low = top / (1 + lift)
-            let dimming = max(1, Int((low + (top - low) * swell).rounded()))
+            guard case .white = light.mode, lift > 0 || studioFlash > 0 || lastSwellDimming[light.mac] != nil else { continue }
+            let chosen = Double(light.dimming)
+            let top = min(100, chosen * (1 + lift)), low = chosen + (top / (1 + lift) - chosen) * beating
+            var level = low + (top - low) * studioSwell
+            level += (min(100, max(chosen * 1.5, level)) - level) * studioFlash
+            let dimming = max(1, Int(level.rounded()))
             guard dimming != lastSwellDimming[light.mac] else { continue }
             lastSwellDimming[light.mac] = dimming
             sendStudio(light, dimming: dimming)
         }
+        // How far the song's quiet parts take the brightness down.
+        let share = 1 - profile.energy * (1 - energyShown)
+        var white = accent * profile.accent
+        // A drop opens with three flashes of white in about a second: on for two ticks, dark for three.
+        let stutter: Bool? = profile.stutter && burst > 0.25 ? burstTicks % 5 < 2 : nil
+        if stutter == true { white = 1 }
         for (mac, run) in flowRuns where run.id == id {
             guard let light = lights.first(where: { $0.mac == mac }), light.kind == .wiz, light.isOn, light.isOnline(now: now),
                   pending[mac] == nil, inflight[mac] == nil
             else { continue }
             // Rest and top sit either side of the brightness the user chose, as far apart as the
-            // style asks and the light allows.
-            let depth = showStyle.depth, floor = Double(light.minDimming)
-            var low = Double(light.dimming) / depth.squareRoot(), high = Double(light.dimming) * depth.squareRoot()
+            // mode asks and the light allows; without beats the light sits at what was chosen.
+            let depth = profile.depth, floor = Double(light.minDimming), chosen = max(Double(light.dimming) * share, floor)
+            var low = chosen / depth.squareRoot(), high = chosen * depth.squareRoot()
             if high > 100 { (low, high) = (max(100 / depth, floor), 100) }
             if low < floor { (low, high) = (floor, min(floor * depth, 100)) }
-            let dimming = Int((low + (high - low) * swell).rounded())
-            let color = flow.color(at: position, place: 0)
-            guard dimming != lastSwellDimming[mac] || color != light.flowColor else { continue }
-            update(mac) { $0.flowColor = color }
-            var params = Self.colorParams(color, softness: light.softness, power: false)
+            low = chosen + (low - chosen) * beating
+            // A snare shows as white, and lifts a resting light as far as it is white.
+            var level = low + (high - low) * max(swell, white)
+            level += (100 - level) * flash
+            if let stutter { level = stutter ? 100 : floor }
+            let dimming = Int(level.rounded())
+            var color = flow.color(at: position, place: 0)
+            // The card keeps the cover's colour; the white of a snare is gone before it could be read.
+            if color != light.flowColor { update(mac) { $0.flowColor = color } }
+            if white > 0 {
+                func towardsWhite(_ part: Int) -> Int { part + Int((Double(255 - part) * white).rounded()) }
+                color = RGB(r: towardsWhite(color.r), g: towardsWhite(color.g), b: towardsWhite(color.b))
+            }
+            // The lamp's lowest brightness is a tenth; less of the colour itself takes it lower.
+            // Whether a lamp dims for that or only keeps the ratio was not measured.
+            let kept = profile.dark + (1 - profile.dark) * min(1, max(swell, white, flash) * beating + (1 - beating))
+            if kept < 1 {
+                func dimmed(_ part: Int) -> Int { Int((Double(part) * kept).rounded()) }
+                color = RGB(r: dimmed(color.r), g: dimmed(color.g), b: dimmed(color.b))
+            }
+            guard dimming != lastSwellDimming[mac] || color != lastSwellColor[mac] else { continue }
+            // The white of a snare comes from the lamp's white LEDs as well: far brighter than the colour ones.
+            let softness = max(Int(Double(musicSoftness(light)) * kept), Int(white * 100))
+            var params = Self.colorParams(color, softness: softness, power: false)
             params["dimming"] = dimming
             transport?.send(["method": "setPilot", "params": params], to: light.ip)
             lastSwellDimming[mac] = dimming
-            pulsing.insert(mac)
+            lastSwellColor[mac] = color
+            lastFlowSoftness[mac] = softness
+            if dimming != light.dimming { pulsing.insert(mac) }
         }
     }
 
@@ -702,7 +886,13 @@ final class LightStore: ObservableObject {
         swellTimer?.invalidate()
         swellTimer = nil
         swell = 0
+        studioSwell = 0
         colourPush = 0
+        accent = 0
+        burst = 0
+        beating = 0
+        energyHeard = nil
+        energyShown = 1
     }
 
     func musicBeatsEnded() {
@@ -716,9 +906,12 @@ final class LightStore: ObservableObject {
             if case .white = light.mode { sendStudio(light) }
         }
         lastSwellDimming = [:]
+        lastSwellColor = [:]
         stripBusyUntil = [:]
         let levels = stripLevel
         stripLevel = [:]
+        stripLevelAt = [:]
+        for light in lights where light.kind == .yeelight { yeelight.stopMusic(light.mac) }
         for mac in macs {
             guard let light = lights.first(where: { $0.mac == mac }), light.isOn, pending[mac] == nil, inflight[mac] == nil else { continue }
             switch light.kind {

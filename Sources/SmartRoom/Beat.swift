@@ -8,23 +8,144 @@ enum ShowStyle: String, CaseIterable, Identifiable {
 
     var id: String { rawValue }
     var name: String { rawValue.capitalized }
+}
 
-    /// How many times brighter a WiZ light is at the top of a swell than at rest. A ratio, so the
-    /// swell shows as well on a dim light as on a bright one.
-    var depth: Double { [.soft: 1.6, .medium: 2.4, .strong: 4.5][self] ?? 2.4 }
-    /// How much of a swell is left after each 80 ms of falling.
-    var fall: Double { [.soft: 0.9, .medium: 0.82, .strong: 0.62][self] ?? 0.82 }
-    /// How far a beat moves the colours on, in hues.
-    var push: Double { [.soft: 0.2, .medium: 0.5, .strong: 1][self] ?? 0.5 }
-    /// The least time between a light strip's moves, and how long each glide lasts at most, in seconds.
-    var stripEvery: Double { [.soft: 3, .medium: 1.7, .strong: 1.5][self] ?? 1.7 }
-    var stripGlide: Double { [.soft: 1.2, .medium: 0.5, .strong: 0.12][self] ?? 0.5 }
+/// What kind of show the music gets: its character, apart from how strong it is.
+enum ShowMode: String, CaseIterable, Identifiable {
+    case atmosphere, wave, pulse, club
+
+    var id: String { rawValue }
+    var name: String { rawValue.capitalized }
+}
+
+/// What a studio light does in the show: nothing, what the mode gives it, or a part of its own.
+enum StudioPart: String, CaseIterable, Identifiable {
+    case still, auto, soft, medium, strong
+
+    var id: String { rawValue }
+    var name: String { self == .auto ? "With the show" : rawValue.capitalized }
+    private var own: Int? { [.soft: 0, .medium: 1, .strong: 2][self] }
+    /// Its own lift on a beat, how fast that falls and how far a drop throws it; nil where the mode decides.
+    var lift: Double? { self == .still ? 0 : own.map { [0.08, 0.2, 0.4][$0] } }
+    var fall: Double? { own.map { [0.9, 0.82, 0.62][$0] } }
+    var burst: Double? { self == .still ? 0 : own.map { [0.3, 0.6, 1][$0] } }
 
     var summary: String {
         switch self {
-        case .soft: return "A slow, shallow breath on the beat; the strip drifts to a new colour every couple of bars."
-        case .medium: return "A clear swell on every beat, the colour moving on; the strip glides to a new colour every bar."
-        case .strong: return "A hard hit on every beat in a new colour; the strip snaps to a new colour as often as it can."
+        case .still: return "The studio light keeps its brightness; the music does not touch it."
+        case .auto: return "The studio light does what the mode gives it: a lift on the beat in Pulse and Club, a burst on a drop."
+        case .soft: return "The studio light lifts 8 % on every beat, in any mode."
+        case .medium: return "The studio light lifts 20 % on every beat, in any mode, and jumps on a drop."
+        case .strong: return "The studio light lifts 40 % on every beat, in any mode, and jumps hard on a drop."
+        }
+    }
+}
+
+/// A hit the lights may answer: a beat of the steady pulse, a kick between two beats, or a kick
+/// while there is no pulse to go by.
+enum ShowHit { case beat, offbeat, loose }
+
+/// Everything the lights need to know to play one mode at one strength.
+struct ShowProfile {
+    /// How many times brighter a WiZ light is at the top of a hit than at rest; 1 leaves brightness alone.
+    var depth = 1.0
+    /// How much of a hit is left after each 80 ms of falling.
+    var fall = 0.82
+    /// How far a hit moves the colours on, in hues, and whether they jump there or glide.
+    var push = 0.0
+    var snap = false
+    /// A hit on every how-many-th beat; 0 for no hits at all.
+    var every = 1
+    /// Whether kicks between the beats are answered too.
+    var offbeat = false
+    /// The least time between a light strip's moves, and how long each glide lasts at most, in seconds.
+    var stripEvery = 1.7
+    var stripGlide = 0.5
+    /// Whether a light strip flashes on every hit like the bulbs, in its music mode, instead of
+    /// taking a new colour every bar or two.
+    var stripHits = false
+    /// How much of its colour a WiZ light keeps at rest: less is darker between the hits than
+    /// its lowest brightness alone.
+    var dark = 1.0
+    /// How far a studio light lifts its brightness on a hit, as a share of it.
+    var studioLift = 0.0
+    /// How far brightness and the pace of the colours follow the loudness of the song: 0 not at all.
+    var energy = 0.0
+    /// The most softness (white mixed into the colour) a light plays in, in percent: a mode that
+    /// lives on colour plays it pure, whatever the light's own softness is.
+    var softCap = 100
+    /// How white a snare makes a colour light for a moment, 0...1.
+    var accent = 0.0
+    /// How many times larger than the usual burst in the upper part of the sound a snare has to be.
+    var accentOver = 1.2
+    /// How far a drop throws the lights towards full brightness, 0...1, and whether it opens
+    /// with a few flashes of white.
+    var burst = 0.0
+    var stutter = false
+    var summary = ""
+
+    init(_ mode: ShowMode, _ style: ShowStyle) {
+        let i = ShowStyle.allCases.firstIndex(of: style) ?? 1
+        func pick<T>(_ values: [T]) -> T { values[i] }
+        switch mode {
+        case .atmosphere:
+            every = 0
+            energy = pick([0.3, 0.5, 0.7])
+            burst = pick([0, 0.3, 0.5])
+            stripEvery = 99
+            summary = pick([
+                "No beat. The lights drift through the cover's colours and dim a little in the quiet parts.",
+                "No beat. The lights dim in the verses and open up in the chorus; the colours move faster when the song does.",
+                "No beat. A deep swell with the song's own rises and falls, and a bloom of light when it takes off.",
+            ])
+        case .wave:
+            push = 1
+            snap = pick([false, false, true])
+            every = pick([4, 2, 1])
+            energy = 0.2
+            burst = pick([0, 0.4, 0.7])
+            stripEvery = pick([3, 1.7, 1.5])
+            stripGlide = pick([1.2, 0.5, 0.12])
+            summary = pick([
+                "Steady brightness; the colour glides on once a bar.",
+                "Steady brightness; the colour moves on every second beat.",
+                "Steady brightness; a new colour snaps in on every beat.",
+            ])
+        case .pulse:
+            depth = pick([1.6, 2.4, 4.5])
+            fall = pick([0.9, 0.82, 0.62])
+            push = pick([0.2, 0.5, 1])
+            offbeat = true
+            stripEvery = pick([3, 1.7, 1.5])
+            stripGlide = pick([1.2, 0.5, 0.12])
+            studioLift = pick([0.05, 0.10, 0.20])
+            burst = pick([0, 0.5, 0.8])
+            summary = pick([
+                "A slow, shallow breath on the beat; the strip drifts to a new colour every couple of bars.",
+                "A clear swell on every beat, the colour moving on; the strip glides to a new colour every bar.",
+                "A hard hit on every beat in a new colour; the strip snaps to a new colour as often as it can.",
+            ])
+        case .club:
+            depth = pick([4.5, 7, 10])
+            fall = pick([0.62, 0.5, 0.3])
+            push = 1
+            snap = true
+            offbeat = true
+            stripEvery = 1.5
+            stripGlide = 0.12
+            studioLift = pick([0.10, 0.20, 0.40])
+            accent = pick([0.3, 0.6, 1])
+            accentOver = pick([1.2, 1.1, 0.9])
+            softCap = pick([50, 25, 0])
+            stripHits = true
+            dark = pick([1, 0.6, 0.25])
+            burst = pick([0.6, 0.8, 1])
+            stutter = pick([false, false, true])
+            summary = pick([
+                "Out of the dark: bulb and strip flash in a new colour on every kick, a touch of white on the snare.",
+                "Out of the dark: bulb and strip flash hard in a new colour on every kick, white on the snare, a burst of light on the drop.",
+                "The full show: bulb and strip flash from near black to full on every kick, full white on the snare, three white flashes and everything at once on the drop.",
+            ])
         }
     }
 }
@@ -45,6 +166,26 @@ final class BeatListener: ObservableObject {
             store?.showStyle = style
         }
     }
+    @Published var mode: ShowMode {
+        didSet {
+            UserDefaults.standard.set(mode.rawValue, forKey: Self.modeKey)
+            store?.showMode = mode
+        }
+    }
+    var profile: ShowProfile { ShowProfile(mode, style) }
+    @Published var studioPart: StudioPart {
+        didSet {
+            UserDefaults.standard.set(studioPart.rawValue, forKey: Self.studioKey)
+            store?.studioPart = studioPart
+        }
+    }
+    /// The colours the scene plays in: the cover's, a ready set, or the user's own four.
+    @Published var palette: String {
+        didSet { MusicPalette.chosenID = palette }
+    }
+    @Published var customHues: [RGB] {
+        didSet { MusicPalette.customHues = customHues }
+    }
     /// Moves the lights against the sound, in seconds: negative is earlier. For the delay of the
     /// lights themselves, which the app cannot measure.
     @Published var timing: Double {
@@ -57,6 +198,8 @@ final class BeatListener: ObservableObject {
     private static let key = "beatSync"
     private static let styleKey = "beatStyle"
     private static let timingKey = "beatTiming"
+    private static let modeKey = "beatMode"
+    private static let studioKey = "beatStudio"
     private weak var store: LightStore?
     private var tap: SystemAudioTap?
     private var timer: Timer?
@@ -66,13 +209,21 @@ final class BeatListener: ObservableObject {
     private var lastPulse = Date.distantPast
     private var lastSound = Date.distantPast
     private var period = 0.5
+    private var lastDrop = Date.distantPast
 
     init(store: LightStore) {
         self.store = store
         enabled = UserDefaults.standard.object(forKey: Self.key) as? Bool ?? true
         style = UserDefaults.standard.string(forKey: Self.styleKey).flatMap(ShowStyle.init) ?? .medium
+        // Pulse is the show the app had before there were modes.
+        mode = UserDefaults.standard.string(forKey: Self.modeKey).flatMap(ShowMode.init) ?? .pulse
         timing = min(max(UserDefaults.standard.double(forKey: Self.timingKey), Self.timingRange.lowerBound), Self.timingRange.upperBound)
+        studioPart = UserDefaults.standard.string(forKey: Self.studioKey).flatMap(StudioPart.init) ?? .auto
+        palette = MusicPalette.chosenID
+        customHues = MusicPalette.customHues
         store.showStyle = style
+        store.showMode = mode
+        store.studioPart = studioPart
         timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.refresh() }
         // Quit in the middle of the show: the lights go back to the brightness they were given first.
         quitting = NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
@@ -125,10 +276,9 @@ final class BeatListener: ObservableObject {
             tap = SystemAudioTap(
                 onKick: { [weak self] in self?.kick($0) },
                 onPulse: { [weak self] in self?.pulse($0, $1) },
-                onSound: { [weak self] in
-                    self?.heardSound = true
-                    self?.lastSound = Date()
-                }
+                onSnare: { [weak self] in self?.snare($0, $1) },
+                onSurge: { [weak self] in self?.drop(Date()) },
+                onSound: { [weak self] in self?.sound($0) }
             )
             Trace.log("beat: \(tap.map { String(format: "listening, the output is %.0f ms behind", $0.outputDelay * 1000) } ?? "could not start listening")")
         } else if heardSound, Date().timeIntervalSince(lastSound) > 6 {
@@ -151,15 +301,42 @@ final class BeatListener: ObservableObject {
     /// A quiet passage moves the lights less than a loud one: the show follows the song's own rises and falls.
     private static func strength(_ intensity: Double) -> Double { 0.45 + 0.55 * intensity }
 
+    /// Twice a second while there is sound: how loud the song is against itself.
+    private func sound(_ intensity: Double) {
+        let now = Date()
+        heardSound = true
+        lastSound = now
+        guard tap != nil, let store else { return }
+        store.musicEnergy(intensity)
+    }
+
+    /// The moment a song comes back in. Not at its very start, and not twice in a row.
+    private func drop(_ now: Date) {
+        guard let store, now.timeIntervalSince(startedAt) > 8, now.timeIntervalSince(lastDrop) > 12 else { return }
+        lastDrop = now
+        Trace.log("beat: drop")
+        later { store.musicDrop() }
+    }
+
+    /// A burst in the upper part of the sound, `size` times the usual one: a snare when it stands out.
+    private func snare(_ size: Double, _ intensity: Double) {
+        let profile = profile
+        guard tap != nil, let store, profile.accent > 0, size > profile.accentOver else { return }
+        Trace.log("beat: snare")
+        later { store.musicAccent(Self.strength(intensity)) }
+    }
+
     private func kick(_ intensity: Double) {
         guard tap != nil, let store else { return }
         let now = Date()
         Trace.log(String(format: "beat: kick +%.2f s", min(now.timeIntervalSince(lastKick), 99)))
+        // The drums are back after a passage without them.
+        if now.timeIntervalSince(lastKick) > 3.5, intensity >= 0.5 { drop(now) }
         lastKick = now
         guard now.timeIntervalSince(lastPulse) < 2 else {
             // No pulse to go by: the lights answer each kick as it is heard.
             later {
-                store.musicHit(Self.strength(intensity))
+                store.musicHit(Self.strength(intensity), .loose)
                 store.musicStripsLoose(intensity: intensity)
             }
             return
@@ -168,7 +345,7 @@ final class BeatListener: ObservableObject {
         // light arrives with the sound. Only a kick that falls between the beats is answered here.
         let beat = (now.timeIntervalSince(lastPulse) - BeatDetector.lead).truncatingRemainder(dividingBy: period)
         let off = min(abs(beat), abs(period - abs(beat)))
-        if off > period * 0.22 { later { store.musicHit(Self.strength(intensity) * 0.7) } }
+        if off > period * 0.22 { later { store.musicHit(Self.strength(intensity) * 0.7, .offbeat) } }
     }
 
     private func pulse(_ period: Double, _ intensity: Double) {
@@ -180,7 +357,7 @@ final class BeatListener: ObservableObject {
         // In a passage without drums the lights just glide; the pulse is played only along with the kicks.
         guard now.timeIntervalSince(lastKick) < 2.5 else { return }
         later {
-            store.musicHit(Self.strength(intensity))
+            store.musicHit(Self.strength(intensity), .beat)
             store.musicPulse(period: period, intensity: intensity)
         }
     }
@@ -195,12 +372,17 @@ struct BeatDetector {
         var kick = false
         /// A beat of the steady pulse; the value is seconds per beat.
         var pulse: Double?
+        /// The song takes off out of a quiet passage.
+        var surge = false
+        /// A burst in the upper part of the sound (a snare, a clap, a hat), when there was one:
+        /// its size against the usual one.
+        var burst = 0.0
         var sound = false
         /// How loud the music is now against the last half-minute of it: 0 in a quiet passage, 1 at full tilt.
         var intensity = 1.0
         /// The hundredth of a second this was found in, counted from the start: for checking the timing.
         var hop = 0
-        var isEmpty: Bool { !kick && pulse == nil && !sound }
+        var isEmpty: Bool { !kick && pulse == nil && !sound && !surge && burst == 0 }
     }
 
     /// How far ahead of a beat of the pulse it is announced, in seconds.
@@ -213,6 +395,18 @@ struct BeatDetector {
     private var energy = 0.0, loudness = 0.0, frames = 0
     private var fast = 0.0, slow = 0.0
     private var armed = true
+    private let highSmoothing: Double
+    private var high1 = 0.0, highEnergy = 0.0
+    /// The upper part's level in the last three hops, and its average over the last second or so.
+    private var highRecent = [0.0, 0.0, 0.0]
+    private var highSlow = 0.0
+    private var highArmed = true
+    /// The usual size of a burst in the upper part.
+    private var burstUsual = 0.0
+    private var hopsSinceSnare = 100
+    /// Loudness over the last fifth of a second.
+    private var quick = 0.0
+    private var hopsSinceSurge = 0
     private var hopsSinceKick = 100
     private var hopsSinceSound = 0
 
@@ -236,6 +430,8 @@ struct BeatDetector {
     init(sampleRate: Double) {
         // Two gentle low-pass stages at about 120 Hz: what is left is kick drum and bass.
         smoothing = 1 - exp(-2 * Double.pi * 120 / sampleRate)
+        // What is above about 2.5 kHz: the crack of a snare, a clap.
+        highSmoothing = 1 - exp(-2 * Double.pi * 2500 / sampleRate)
         hop = max(Int(sampleRate / 100), 1)
         hopSeconds = Double(hop) / sampleRate
     }
@@ -245,10 +441,13 @@ struct BeatDetector {
         low1 += (sample - low1) * smoothing
         low2 += (low1 - low2) * smoothing
         energy += low2 * low2
+        high1 += (sample - high1) * highSmoothing
+        highEnergy += (sample - high1) * (sample - high1)
         loudness += sample * sample
         frames += 1
         guard frames >= hop else { return nil }
-        let level = energy / Double(frames), whole = loudness / Double(frames)
+        let level = energy / Double(frames), whole = loudness / Double(frames), high = highEnergy / Double(frames)
+        highEnergy = 0
         energy = 0
         loudness = 0
         frames = 0
@@ -265,6 +464,22 @@ struct BeatDetector {
             hopsSinceKick = 0
             events.kick = true
         }
+        // Snares: the upper part of the sound well above its recent level for three hops running.
+        // A snare or a clap rings that long; the click of a kick drum and most hi-hats do not.
+        highRecent = [highRecent[1], highRecent[2], high]
+        let held = min(highRecent[0], highRecent[1], highRecent[2])
+        highSlow += (high - highSlow) * 0.02
+        hopsSinceSnare += 1
+        if held < highSlow * 1.2 { highArmed = true }
+        if highArmed, hopsSinceSnare >= 18, held > highSlow * 2.2, held > 1e-8 {
+            highArmed = false
+            hopsSinceSnare = 0
+            // Many tracks have something up there on every beat. A snare is a burst larger than the
+            // usual one; where they are all alike, few of them are accents.
+            let size = (highRecent[0] + highRecent[1] + highRecent[2]).squareRoot()
+            events.burst = burstUsual > 0 ? size / burstUsual : 1
+            burstUsual += (size - burstUsual) * (burstUsual > 0 ? 0.2 : 1)
+        }
         if level > 1e-9, hopsSinceSound >= 50 {
             hopsSinceSound = 0
             events.sound = true
@@ -276,6 +491,13 @@ struct BeatDetector {
         onsets[head] = max(amplitude - previousAmplitude, 0) + max(wholeAmplitude - previousWhole, 0) * 0.4
         previousAmplitude = amplitude
         previousWhole = wholeAmplitude
+        // A surge: suddenly much louder than the last seconds, which were quiet for this song.
+        quick += (wholeAmplitude - quick) * 0.05
+        hopsSinceSurge += 1
+        if hops > 800, hopsSinceSurge > 800, quick > near * 1.8, near < far * 0.8, quick > far * 0.9 {
+            hopsSinceSurge = 0
+            events.surge = true
+        }
         near += (wholeAmplitude - near) * 0.007
         far += (wholeAmplitude - far) * max(0.0005, 1 / Double(hops + 1))
         head = (head + 1) % onsets.count
@@ -418,7 +640,8 @@ final class SystemAudioTap {
     /// small for built-in speakers, a good part of a second for Bluetooth headphones.
     private(set) var outputDelay = 0.0
 
-    init?(onKick: @escaping (Double) -> Void, onPulse: @escaping (Double, Double) -> Void, onSound: @escaping () -> Void) {
+    init?(onKick: @escaping (Double) -> Void, onPulse: @escaping (Double, Double) -> Void, onSnare: @escaping (Double, Double) -> Void,
+          onSurge: @escaping () -> Void, onSound: @escaping (Double) -> Void) {
         let description = CATapDescription(stereoGlobalTapButExcludeProcesses: [])
         description.uuid = UUID()
         description.name = "Smart Room"
@@ -467,10 +690,12 @@ final class SystemAudioTap {
                 for channel in 0..<channels { mixed += Double(samples[frame * channels + channel]) }
                 guard let events = detector.feed(mixed / Double(channels)) else { continue }
                 if events.kick || events.pulse != nil { Trace.log("beat: heard \(events.kick ? "kick" : "")\(events.pulse != nil ? "pulse" : "") at \(events.hop)") }
-                let intensity = events.intensity
+                let intensity = events.intensity, burst = events.burst
                 if events.kick { DispatchQueue.main.async { onKick(intensity) } }
                 if let period = events.pulse { DispatchQueue.main.async { onPulse(period, intensity) } }
-                if events.sound { DispatchQueue.main.async(execute: onSound) }
+                if burst > 0 { DispatchQueue.main.async { onSnare(burst, intensity) } }
+                if events.surge { DispatchQueue.main.async(execute: onSurge) }
+                if events.sound { DispatchQueue.main.async { onSound(intensity) } }
             }
         }
         guard status == noErr, let procID, AudioDeviceStart(deviceID, procID) == noErr else {

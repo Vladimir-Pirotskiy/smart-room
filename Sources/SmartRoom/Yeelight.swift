@@ -109,6 +109,103 @@ final class YeelightTransport {
         return true
     }
 
+    // MARK: Music mode
+
+    /// In its "music mode" a lamp connects back to the app and takes commands on that connection
+    /// without a limit and without answering: the only way a strip can keep up with a beat.
+    private var listener: NWListener?
+    private var streams: [String: NWConnection] = [:]
+    private var askedForStream: [String: Date] = [:]
+
+    func isStreaming(_ key: String) -> Bool { streams[key] != nil }
+
+    /// Asks a lamp to connect back, unless it has, or was asked a moment ago. It takes the lamp
+    /// a moment; until then, and if it never comes (a firewall), the lamp is driven the usual way.
+    func startMusic(_ key: String) {
+        guard streams[key] == nil, let link = links[key], link.ready,
+              Date().timeIntervalSince(askedForStream[key] ?? .distantPast) > 5
+        else { return }
+        if listener == nil {
+            listener = try? NWListener(using: .tcp)
+            listener?.newConnectionHandler = { [weak self] connection in self?.accept(connection) }
+            listener?.stateUpdateHandler = { [weak self] state in
+                if case .failed = state {
+                    self?.listener?.cancel()
+                    self?.listener = nil
+                }
+            }
+            listener?.start(queue: .main)
+        }
+        // The address the lamp can reach the app at is the one this end of its control connection has.
+        guard let port = listener?.port?.rawValue, port > 0,
+              case .hostPort(let host, _)? = link.connection.currentPath?.localEndpoint,
+              let address = "\(host)".split(separator: "%").first.map(String.init), address.contains(".")
+        else { return }
+        if send(key, [(1, "set_music", [1, address, Int(port)])]) { askedForStream[key] = Date() }
+    }
+
+    private func accept(_ connection: NWConnection) {
+        guard case .hostPort(let host, _) = connection.endpoint,
+              let ip = "\(host)".split(separator: "%").first.map(String.init),
+              let key = links.first(where: { $0.value.ip == ip })?.key
+        else {
+            connection.cancel()
+            return
+        }
+        streams[key]?.cancel()
+        streams[key] = connection
+        Trace.log("== \(ip) music mode on")
+        connection.stateUpdateHandler = { [weak self, weak connection] state in
+            guard let self, let connection, self.streams[key] === connection else { return }
+            switch state {
+            case .failed, .cancelled, .waiting:
+                self.streams[key] = nil
+                connection.cancel()
+                Trace.log("== \(ip) music mode lost")
+            default:
+                break
+            }
+        }
+        connection.start(queue: .main)
+        // The lamp says nothing here; reading is how the end of the connection is noticed.
+        func read() {
+            connection.receive(minimumIncompleteLength: 1, maximumLength: 1024) { [weak self, weak connection] _, _, isComplete, error in
+                guard let self, let connection, self.streams[key] === connection else { return }
+                if isComplete || error != nil {
+                    self.streams[key] = nil
+                    connection.cancel()
+                    Trace.log("== \(ip) music mode lost")
+                } else {
+                    read()
+                }
+            }
+        }
+        read()
+    }
+
+    /// Commands for a lamp in music mode; false when it is not in it.
+    func stream(_ key: String, _ commands: [(method: String, params: [Any])]) -> Bool {
+        guard let connection = streams[key] else { return false }
+        var payload = Data()
+        for command in commands {
+            let object: [String: Any] = ["id": 1, "method": command.method, "params": command.params]
+            guard let line = try? JSONSerialization.data(withJSONObject: object) else { continue }
+            Trace.log("~> \(key) \(String(decoding: line, as: UTF8.self))")
+            payload.append(line)
+            payload.append(Data("\r\n".utf8))
+        }
+        connection.send(content: payload, completion: .contentProcessed { _ in })
+        return true
+    }
+
+    /// Ends a lamp's music mode: closing the connection is what ends it.
+    func stopMusic(_ key: String) {
+        askedForStream[key] = nil
+        guard let connection = streams.removeValue(forKey: key) else { return }
+        connection.cancel()
+        Trace.log("== \(key) music mode off")
+    }
+
     private func receive(_ key: String, _ link: Link) {
         link.connection.receive(minimumIncompleteLength: 1, maximumLength: 16384) { [weak self, weak link] data, _, isComplete, error in
             guard let self, let link, self.links[key] === link else { return }
@@ -132,6 +229,7 @@ final class YeelightTransport {
 
     private func drop(_ key: String, _ link: Link) {
         guard links[key] === link else { return }
+        stopMusic(key)
         links[key] = nil
         link.connection.cancel()
         Trace.log("== \(link.ip) disconnected")
