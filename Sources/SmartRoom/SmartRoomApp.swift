@@ -102,6 +102,14 @@ struct SmartRoomApp: App {
                 if let next = sun.nextSummary { Text("Next: \(next)") }
                 Divider()
                 Button("Keyboard Shortcuts…") { ShortcutsWindow.show() }
+                // The show of the Spotify scene, for changing it without scrolling to its settings.
+                Picker("Music Show", selection: Binding(get: { beat.mode }, set: { beat.mode = $0 })) {
+                    ForEach(ShowMode.allCases) { Text($0.name).tag($0) }
+                }
+                Picker("Show Strength", selection: Binding(get: { beat.style }, set: { beat.style = $0 })) {
+                    ForEach(ShowStyle.allCases) { Text($0.name).tag($0) }
+                }
+                Divider()
                 Button("Search for Lights") { store.refresh() }
                     .keyboardShortcut("r")
             }

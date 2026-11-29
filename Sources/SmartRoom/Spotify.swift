@@ -17,6 +17,9 @@ final class SpotifyLink {
     private var trackID: String?
     private var summary = LightFlow.musicIdleSummary
     private var fade: Timer?
+    /// The colours of the cover of the track playing, kept for when the user goes back to them.
+    private var coverHues = LightFlow.music.hues
+    private var paletteChange: NSObjectProtocol?
 
     private static let script = [
         "tell application \"Spotify\"",
@@ -32,6 +35,12 @@ final class SpotifyLink {
 
     init(store: LightStore) {
         self.store = store
+        if let hues = MusicPalette.chosenHues { LightFlow.music = .music(hues: hues, summary: summary) }
+        paletteChange = NotificationCenter.default.addObserver(forName: MusicPalette.changed, object: nil, queue: .main) { [weak self] _ in
+            guard let self else { return }
+            self.glide(to: MusicPalette.chosenHues ?? self.coverHues, seconds: 0.6)
+            self.title.map(self.describe)
+        }
         timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in self?.poll() }
         // Spotify announces play, pause and track changes; asking right then makes the lights answer at once.
         DistributedNotificationCenter.default().addObserver(
@@ -77,14 +86,14 @@ final class SpotifyLink {
             show("Nothing is playing in Spotify — the lights take the colours of the cover once something is", holds: false)
             return
         }
-        let playing = lines[0] == "playing", title = "\(lines[3]) — \(lines[4])"
-        show(playing ? "Colours of the cover: \(title)" : "Paused: \(title). The colours hold still until it plays again", holds: !playing)
-        Self.isPlaying = playing
+        let playing = lines[0] == "playing"
+        title = (playing, "\(lines[3]) — \(lines[4])")
+        title.map(describe)
         guard lines[1] != trackID else { return }
         trackID = lines[1]
         Trace.log("spotify: \(lines[0]) \(lines[1]) \(lines[2])")
         guard let url = URL(string: lines[2]), url.scheme == "https" else {
-            glide(to: CoverPalette.plain)
+            cover(CoverPalette.plain)
             return
         }
         let id = lines[1]
@@ -93,9 +102,24 @@ final class SpotifyLink {
             DispatchQueue.main.async {
                 guard let self, self.trackID == id else { return }
                 Trace.log("spotify: palette \(hues.map { "(\($0.r),\($0.g),\($0.b))" }.joined(separator: " "))")
-                self.glide(to: hues)
+                self.cover(hues)
             }
         }.resume()
+    }
+
+    /// What is playing, for the scene's line of text.
+    private var title: (playing: Bool, text: String)?
+
+    private func describe(_ title: (playing: Bool, text: String)) {
+        let colours = MusicPalette.chosen.map { "\($0.name) colours" } ?? "Colours of the cover"
+        show(title.playing ? "\(colours): \(title.text)" : "Paused: \(title.text). The colours hold still until it plays again", holds: !title.playing)
+        Self.isPlaying = title.playing
+    }
+
+    /// A new cover: the lights take its colours, unless the user chose their own.
+    private func cover(_ hues: [RGB]) {
+        coverHues = hues
+        if MusicPalette.chosenHues == nil { glide(to: hues) }
     }
 
     private func show(_ summary: String, holds: Bool) {
@@ -108,17 +132,18 @@ final class SpotifyLink {
     }
 
     /// A new cover fades in over a few seconds instead of snapping the room to new colours.
-    private func glide(to target: [RGB]) {
+    private func glide(to target: [RGB], seconds: Double = 3) {
         fade?.invalidate()
         let from = LightFlow.music.hues
         guard from.count == target.count else {
             LightFlow.music = .music(hues: target, summary: summary)
+            store?.objectWillChange.send()
             return
         }
         var step = 0
         fade = Timer.scheduledTimer(withTimeInterval: 0.15, repeats: true) { [weak self] timer in
             step += 1
-            let t = min(Double(step) / 20, 1)
+            let t = min(Double(step) * 0.15 / seconds, 1)
             LightFlow.music = .music(hues: zip(from, target).map { RGB.blend($0, $1, t) }, summary: self?.summary ?? "")
             if t >= 1 {
                 timer.invalidate()
@@ -126,6 +151,54 @@ final class SpotifyLink {
             }
         }
     }
+}
+
+/// The colours the Spotify scene plays in: those of the cover, a ready set, or the user's own four.
+struct MusicPalette: Identifiable, Hashable {
+    let id: String
+    let name: String
+    let hues: [RGB]
+
+    static let coverID = "cover", customID = "custom"
+    static let ready = [
+        MusicPalette(id: "neon", name: "Neon", hues: [RGB(r: 255, g: 0, b: 170), RGB(r: 0, g: 220, b: 255), RGB(r: 140, g: 0, b: 255), RGB(r: 255, g: 40, b: 90)]),
+        MusicPalette(id: "fire", name: "Fire", hues: [RGB(r: 255, g: 0, b: 0), RGB(r: 255, g: 110, b: 0), RGB(r: 255, g: 190, b: 0), RGB(r: 255, g: 40, b: 30)]),
+        MusicPalette(id: "ice", name: "Ice", hues: [RGB(r: 0, g: 90, b: 255), RGB(r: 0, g: 220, b: 255), RGB(r: 90, g: 40, b: 255), RGB(r: 0, g: 255, b: 190)]),
+        MusicPalette(id: "contrast", name: "Contrast", hues: [RGB(r: 255, g: 0, b: 0), RGB(r: 0, g: 80, b: 255), RGB(r: 255, g: 200, b: 0), RGB(r: 0, g: 255, b: 90)]),
+    ]
+
+    static let changed = Notification.Name("smartroom.musicPalette")
+    private static let key = "musicPalette", customKey = "musicPaletteCustom"
+
+    static var chosenID: String {
+        get { UserDefaults.standard.string(forKey: key) ?? coverID }
+        set {
+            guard newValue != chosenID else { return }
+            UserDefaults.standard.set(newValue, forKey: key)
+            NotificationCenter.default.post(name: changed, object: nil)
+        }
+    }
+
+    /// The user's own four colours; until they choose, the Neon set.
+    static var customHues: [RGB] {
+        get {
+            let parts = UserDefaults.standard.array(forKey: customKey) as? [Int] ?? []
+            guard parts.count == 12 else { return ready[0].hues }
+            return stride(from: 0, to: 12, by: 3).map { RGB(r: parts[$0], g: parts[$0 + 1], b: parts[$0 + 2]) }
+        }
+        set {
+            guard newValue.count == 4, newValue != customHues else { return }
+            UserDefaults.standard.set(newValue.flatMap { [$0.r, $0.g, $0.b] }, forKey: customKey)
+            if chosenID == customID { NotificationCenter.default.post(name: changed, object: nil) }
+        }
+    }
+
+    /// The set in use; nil while the colours come from the cover.
+    static var chosen: MusicPalette? {
+        let id = chosenID
+        return id == customID ? MusicPalette(id: customID, name: "Your", hues: customHues) : ready.first { $0.id == id }
+    }
+    static var chosenHues: [RGB]? { chosen?.hues }
 }
 
 /// The colours a cover is made of, as lamp hues: always four, so one cover can fade into the next.

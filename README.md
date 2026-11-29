@@ -38,7 +38,7 @@ No account, no cloud, no API key. Nothing leaves the local network except the do
 - **Keyboard from any app.** Global shortcuts, a number-pad mode toggled by the Clear key, and a Karabiner-Elements rule that puts the lights on F13–F19.
 - **Menu bar.** Left click opens a compact panel, right click a menu with the presets and scenes.
 - **On at sunset, off at sunrise.** Worked out on the Mac from its time zone; no location permission and no network.
-- **Spotify scene.** The lights take four colours from the cover of the track playing in the Spotify desktop app, and, if you allow it, move with the beat of the music the Mac is playing.
+- **Spotify scene.** The lights take four colours from the cover of the track playing in the Spotify desktop app, and, if you allow it, move with the music the Mac is playing, in one of four kinds of show (Atmosphere, Wave, Pulse, Club), each at three strengths.
 
 <p align="center">
   <img src="docs/controls.png" width="720" alt="The menu bar panel with brightness, presets and scenes; the card of one light with brightness, white, colour, flows, softness and speed; the Keyboard Shortcuts sheet with its F13 to F19 and number-pad columns">
@@ -56,7 +56,7 @@ No account, no cloud, no API key. Nothing leaves the local network except the do
 | `Sources/SmartRoom/Yeelight.swift` | Yeelight LAN control: search on UDP 1982, JSON lines on TCP 55443, and a budget that keeps under the lamp's command quota. |
 | `Sources/SmartRoom/StudioLight.swift` | Bluetooth studio light: the remote's packet format (whitening, signature, checksum), sending it as a list of service UUIDs, learning and mirroring the remote. |
 | `Sources/SmartRoom/Spotify.swift` | Asks the Spotify desktop app what is playing (AppleScript) and takes a palette from the cover. |
-| `Sources/SmartRoom/Beat.swift` | System audio tap, kick and tempo detection, the Soft / Medium / Strong show styles. |
+| `Sources/SmartRoom/Beat.swift` | System audio tap; kick, snare, tempo and drop detection; the four show modes and their three strengths. |
 | `Sources/SmartRoom/SunSchedule.swift` | Sunrise and sunset from the system's time zone table. |
 | `Sources/SmartRoom/RoomView.swift`, `CompactView.swift`, `Shortcuts.swift` | The window, the menu bar panel, the shortcuts sheet (SwiftUI). |
 | `Sources/SmartRoom/KeyboardControl.swift`, `GlobalHotKeys.swift` | Global shortcuts and the number-pad mode (Carbon hot keys). |
@@ -129,7 +129,7 @@ For a keyboard with F13–F19, `Resources/karabiner/smart-room.json` is a Karabi
 
 **Flows.** A flow is a list of hues and a time per hue. Each running flow has one clock; each light has a place on it. A WiZ lamp is stepped four times a second with unacknowledged `setPilot` datagrams. A Yeelight lamp accepts too few commands for that, so it gets a target every two seconds and does the gliding itself (`set_rgb … smooth 2000`). Colours are blended the short way round the hue wheel, so a move from violet to red goes through pink and not through grey.
 
-**Studio light.** The lamp's remote broadcasts Bluetooth adverts in the format of the "FanLamp / LampSmart" family (described publicly by the [ha-ble-adv](https://github.com/NicoIIT/ha-ble-adv) project): service data of UUID `F008` with the remote's id, a press counter, a command and three arguments, whitened, signed with AES and closed with a CRC (macOS reports that UUID byte-swapped, as `08F0`). CoreBluetooth lets a Mac advertise only a list of service UUIDs, so each packet goes out as thirteen 16-bit UUIDs whose bytes land on air in the order the lamp reads. The lamp takes commands `0x10` on, `0x11` off and `0x21` with the cold and warm LED levels. A command is held on air for a fifth of a second (half a second for on and off), so the lamp follows about five changes a second; the last state is sent once more a second after it settles, since nothing tells whether it arrived. It is white only, so it takes part in the presets (brightness and colour temperature), keeps its white in the colour flows and the scenes for all lights, and has four scenes of its own that move only brightness and white: Breathe, Candle, Drift and Sunrise. Steps go out only when an LED level changes, one level at a time, at most five a second. In the Spotify scene a studio light in white lifts its brightness a little on each beat (5, 10 or 20 % by the show's style) and never flashes.
+**Studio light.** The lamp's remote broadcasts Bluetooth adverts in the format of the "FanLamp / LampSmart" family (described publicly by the [ha-ble-adv](https://github.com/NicoIIT/ha-ble-adv) project): service data of UUID `F008` with the remote's id, a press counter, a command and three arguments, whitened, signed with AES and closed with a CRC (macOS reports that UUID byte-swapped, as `08F0`). CoreBluetooth lets a Mac advertise only a list of service UUIDs, so each packet goes out as thirteen 16-bit UUIDs whose bytes land on air in the order the lamp reads. The lamp takes commands `0x10` on, `0x11` off and `0x21` with the cold and warm LED levels. A command is held on air for a fifth of a second (half a second for on and off), so the lamp follows about five changes a second; the last state is sent once more a second after it settles, since nothing tells whether it arrived. It is white only, so it takes part in the presets (brightness and colour temperature), keeps its white in the colour flows and the scenes for all lights, and has four scenes of its own that move only brightness and white: Breathe, Candle, Drift and Sunrise. Steps go out only when an LED level changes, one level at a time, at most five a second. In the Spotify scene a studio light in white lifts its brightness a little on each beat in the Pulse and Club modes, and up to half as much again on a drop.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/scenes-dark.png">
@@ -143,7 +143,22 @@ For a keyboard with F13–F19, `Resources/karabiner/smart-room.json` is a Karabi
 - *Kicks*: energy below about 120 Hz in 10 ms hops, a fast average against a slow one.
 - *Pulse*: autocorrelation of the last eight seconds of onsets, between 60 and 220 beats a minute, refined on four beats at once, held with hysteresis in both tempo and place in the bar so that syncopated music does not make the grid jump.
 - *Timing*: each beat is announced 100 ms early, and the lights are delayed by the output device's own latency (the Bluetooth output it was tested with reports 160 ms), so that the light arrives with the sound and not with the samples. A slider covers what cannot be measured.
-- *The show*: the bulb is the drum, swelling on every beat and falling back, its colour moving on. The strip keeps the bars: every bar or two it glides to a colour from the other side of the cover. Quiet passages make both smaller. Three styles, Soft, Medium and Strong, set the depth and speed.
+- *Snare*: the part of the sound above about 2.5 kHz, well over its recent level for three hops (30 ms) running, and larger than the usual such burst (1.2, 1.1 or 0.9 times, by the strength). A snare or a clap rings that long; the click of a kick drum and most hi-hats do not.
+- *Drop*: either the kicks return after 3.5 seconds without any, or the sound is suddenly 1.8 times louder than the last seconds, which were quiet for this song. At most one in 12 seconds.
+- *The show* has a mode (its character) and a strength (Soft, Medium, Strong):
+
+  | Mode | Bulb | Strip | Studio light |
+  |---|---|---|---|
+  | **Atmosphere** | No beat. Brightness and the pace of the colours follow how loud the song is against itself. | Drifts with the flow; its brightness follows the song. | Steady. |
+  | **Wave** | Steady brightness; the colour moves on once a bar, every second beat or every beat. | A new colour every bar or two. | Steady. |
+  | **Pulse** | Swells on every beat and falls back, its colour moving on. | A new colour every bar or two. | Lifts 5, 10 or 20 % on each beat. |
+  | **Club** | From dim to full on every kick, each in the next colour; white on the snare. In Medium and Strong the rest between kicks goes darker than the lamp's lowest brightness, by dimming the colour itself. | Flashes on every kick too, in its music mode (below). | Lifts 10, 20 or 40 % on each kick. |
+
+  Club plays in pure colour: it caps the softness of a light at 50, 25 or 0 % while the show runs, and in its Strong strength a drop opens with three flashes of white in about a second (2.5 a second, under the three a second that photosensitivity guidance allows).
+
+  The colours are the four of the cover, one of four ready sets (Neon, Fire, Ice, Contrast), or four of your own. A studio light has a part of its own: still, with the show, or a lift of 8, 20 or 40 % on every beat whatever the mode.
+
+  On a drop every light jumps towards full brightness and falls back within a second or two, and the colours skip ahead (not in the Soft strength of Atmosphere, Wave and Pulse). Without a beat for a few seconds the lights return to the brightness they were given.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/beat-timing-dark.png">
@@ -186,7 +201,9 @@ defaults write local.smartroom.app sunLongitude -float 13.40
 - **Only the studio remote's newer packet form is sent.** Its remote sends each press in two forms; the older one (manufacturer data) can't be advertised by a Mac, and as a list of UUIDs the lamp ignored it.
 - **No automated tests.** Everything was checked by running it against the lamps and reading the packet trace.
 - **The beat grid was checked in the logs, not on the lamps.** On the tracks it was run against, most detected kicks fell within one 10 ms hop of the grid. How long a lamp takes to show a command was not measured; that is what the timing slider is for.
-- **A Yeelight strip cannot hit every beat.** It refuses more than 60 commands a minute per connection, so its part is one move per bar or two. Letting it play a long sequence by itself (`start_cf` with 24 steps of 60 ms) made the strip's control port drop every connection until its power was pulled; the app uses `start_cf` only for a two-step blink.
+- **A Yeelight strip hits every beat only in its music mode.** On its usual connection it refuses more than 60 commands a minute, so in Atmosphere, Wave and Pulse its part is one move per bar or two. Club asks it into its music mode (`set_music`): the strip connects back to the Mac and takes commands there without a limit (about 1100 in a few minutes of Club, none refused). That connection comes in to the Mac, so macOS may ask whether Smart Room may accept incoming connections; if it is refused, the strip plays Club the slow way. Letting it play a long sequence by itself (`start_cf` with 24 steps of 60 ms) made the strip's control port drop every connection until its power was pulled; the app uses `start_cf` only for a two-step blink.
+- **Snares and drops are guesses from loudness**, checked on a synthetic drum track and by ear on a handful of songs. A track with something sharp on every beat gets few white accents; a loud start after a pause counts as a drop.
+- **Club flashes.** Its Strong strength is hard flashing light on every kick. Do not use it around anyone sensitive to flashing light.
 - **The beat is whatever the Mac is playing**, not Spotify alone: a notification sound or a video moves the lights too.
 - **Spotify desktop app only.** The web player cannot be asked what is playing.
 - **Sun times are approximate by default.** Without coordinates the app uses the reference city of the time zone, which can move sunrise and sunset by about twenty minutes.

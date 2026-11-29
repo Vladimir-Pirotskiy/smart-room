@@ -19,9 +19,12 @@ struct RoomView: View {
                     presets
                     if store.onlineLights.filter(\.supportsColor).count > 1 { pairScenes }
                     // The show's settings sit by the scene they belong to, while it is on.
-                    if store.lights.contains(where: { $0.mode == .flow(id: LightFlow.music.id) }) { music }
-                    ForEach(store.lights) { light in
-                        LightCard(light: light)
+                    // One column in a narrow window; side by side once there is room for two.
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 370), spacing: 14, alignment: .top)], spacing: 14) {
+                        if store.lights.contains(where: { $0.mode == .flow(id: LightFlow.music.id) }) { music }
+                        ForEach(store.lights) { light in
+                            LightCard(light: light)
+                        }
                     }
                     automation
                     studioLearning
@@ -196,13 +199,63 @@ struct RoomView: View {
         }
     }
 
+    /// Which colours the Spotify scene plays in, shown as the four it uses now.
+    private var musicColours: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Text("Colours")
+                    .font(.callout.weight(.semibold))
+                Picker("Colours", selection: Binding(get: { beat.palette }, set: { beat.palette = $0 })) {
+                    Text("Album cover").tag(MusicPalette.coverID)
+                    Divider()
+                    ForEach(MusicPalette.ready) { Text($0.name).tag($0.id) }
+                    Divider()
+                    Text("My colours").tag(MusicPalette.customID)
+                }
+                .labelsHidden()
+                .fixedSize()
+                .accessibilityLabel("Colours of the Spotify scene")
+                Spacer(minLength: 8)
+                if beat.palette == MusicPalette.customID {
+                    ForEach(0..<4, id: \.self) { index in
+                        ColorPicker("Colour \(index + 1)", selection: Binding(
+                            get: { beat.customHues[index].displayColor(softness: 0) },
+                            set: { color in
+                                guard let picked = NSColor(color).usingColorSpace(.sRGB) else { return }
+                                beat.customHues[index] = RGB(r: Int((picked.redComponent * 255).rounded()), g: Int((picked.greenComponent * 255).rounded()),
+                                                             b: Int((picked.blueComponent * 255).rounded()))
+                            }), supportsOpacity: false)
+                            .labelsHidden()
+                    }
+                } else {
+                    HStack(spacing: 4) {
+                        ForEach(Array((MusicPalette.chosenHues ?? LightFlow.music.hues).enumerated()), id: \.offset) { _, hue in
+                            Circle()
+                                .fill(hue.displayColor(softness: 0))
+                                .frame(width: 16, height: 16)
+                        }
+                    }
+                    .accessibilityHidden(true)
+                }
+            }
+            Text(beat.palette == MusicPalette.coverID ? "Four colours taken from the cover of the track playing; they change with every track."
+                : beat.palette == MusicPalette.customID ? "Your own four colours, for every track. Click a colour to change it."
+                : "The same four colours for every track.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
     private var music: some View {
         VStack(alignment: .leading, spacing: 10) {
+            musicColours
+            Divider()
             Toggle(isOn: Binding(get: { beat.enabled }, set: { beat.enabled = $0 })) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Spotify scene moves with the beat")
+                    Text("Spotify scene moves with the music")
                         .font(.callout.weight(.semibold))
-                    Text(beat.problem ?? "While Spotify plays, Smart Room listens to the Mac's sound. The bulb follows the drum, the strip keeps the bars in a colour from the other side of the cover.")
+                    Text(beat.problem ?? "While Spotify plays, Smart Room listens to the Mac's sound and moves the lights with it: pick the kind of show, then how strong.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -211,17 +264,29 @@ struct RoomView: View {
             }
             .toggleStyle(.switch)
             if beat.enabled {
-                Picker("Show", selection: Binding(get: { beat.style }, set: { beat.style = $0 })) {
-                    ForEach(ShowStyle.allCases) { Text($0.name).tag($0) }
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .frame(maxWidth: .infinity)
-                .accessibilityLabel("How strong the show is")
-                Text(beat.style.summary)
+                PillTabs(options: ShowMode.allCases.map { ($0, $0.name) }, selection: beat.mode, label: "What kind of show the music gets") { beat.mode = $0 }
+                PillTabs(options: ShowStyle.allCases.map { ($0, $0.name) }, selection: beat.style, label: "How strong the show is") { beat.style = $0 }
+                Text(beat.profile.summary)
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
+                if store.lights.contains(where: { $0.kind == .studio }) {
+                    HStack(spacing: 8) {
+                        Text("Studio light")
+                            .font(.caption.weight(.semibold))
+                        Picker("Studio light", selection: Binding(get: { beat.studioPart }, set: { beat.studioPart = $0 })) {
+                            ForEach(StudioPart.allCases) { Text($0.name).tag($0) }
+                        }
+                        .labelsHidden()
+                        .fixedSize()
+                        .accessibilityLabel("What the studio light does in the show")
+                        Spacer(minLength: 0)
+                    }
+                    Text(beat.studioPart.summary)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 HStack(spacing: 8) {
                     Text("Light timing")
                         .font(.caption.weight(.semibold))
@@ -499,14 +564,14 @@ struct LightCard: View {
     }
 
     private var panelPicker: some View {
-        var options: [(panel: LightPanel, title: String)] = [(.white, "White")]
+        var options: [(value: LightPanel, title: String)] = [(.white, "White")]
         if light.supportsColor { options.append((.color, "Color")) }
         if light.supportsScenes || light.hasWhiteScenes {
             options.append((.scenes, "Scenes"))
         } else if light.supportsColor {
             options.append((.scenes, "Flows"))
         }
-        return PanelTabs(options: options, selection: store.panel(for: light)) { panel in
+        return PillTabs(options: options, selection: store.panel(for: light), label: "Light mode") { panel in
             store.showPanel(panel, for: light.mac)
         }
     }
@@ -735,21 +800,24 @@ struct LightCard: View {
 }
 
 /// Full-width capsule tabs. Deliberately quieter than the brightness bar so the card keeps one focal point.
-struct PanelTabs: View {
-    let options: [(panel: LightPanel, title: String)]
-    let selection: LightPanel
-    let onSelect: (LightPanel) -> Void
+struct PillTabs<Value: Hashable>: View {
+    let options: [(value: Value, title: String)]
+    let selection: Value
+    let label: String
+    let onSelect: (Value) -> Void
 
     var body: some View {
         HStack(spacing: 2) {
-            ForEach(options, id: \.panel) { option in
-                let selected = option.panel == selection
+            ForEach(options, id: \.value) { option in
+                let selected = option.value == selection
                 Button {
-                    onSelect(option.panel)
+                    onSelect(option.value)
                 } label: {
                     Text(option.title)
                         .font(.subheadline.weight(selected ? .semibold : .regular))
                         .foregroundStyle(selected ? Color.primary : Color.secondary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
                         .frame(maxWidth: .infinity, minHeight: 26)
                         .background(Color.primary.opacity(selected ? 0.16 : 0), in: Capsule())
                         .contentShape(Capsule())
@@ -763,7 +831,7 @@ struct PanelTabs: View {
         .background(Color.primary.opacity(0.08), in: Capsule())
         .animation(.snappy(duration: 0.2), value: selection)
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("Light mode")
+        .accessibilityLabel(label)
     }
 }
 
