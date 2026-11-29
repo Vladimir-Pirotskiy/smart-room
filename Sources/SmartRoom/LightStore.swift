@@ -26,6 +26,16 @@ final class LightStore: ObservableObject {
 
     private let transport: WizTransport?
     private let yeelight = YeelightTransport()
+    private let studio = StudioTransport()
+    /// True while the app waits for a press on a studio light's remote, to learn it.
+    @Published private(set) var learningRemote = false
+    private var learningEnd: DispatchWorkItem?
+    /// White scenes running on studio lights: which, since when, and the white the light had.
+    private var whiteScenes: [String: (id: Int, started: Date, base: Int)] = [:]
+    /// The last levels a white scene or the beat sent each studio light, to skip changes too small to see.
+    private var studioShown: [String: (cold: UInt8, warm: UInt8)] = [:]
+    /// Candle flicker: where it is and where it is heading, 0...1.
+    private var candle: [String: (value: Double, target: Double)] = [:]
     /// What each Yeelight lamp last reported about itself, by property name.
     private var yeelightState: [String: [String: String]] = [:]
     /// The last colour sent to each Yeelight lamp, to read it back exactly: softness is mixed into
@@ -88,6 +98,16 @@ final class LightStore: ObservableObject {
         yeelight.onLink = { [weak self] key, isOpen in
             // Search replies don't say whether a flow is running; ask once per connection.
             if isOpen { _ = self?.yeelight.send(key, [(Self.yeelightPropsID, "get_prop", YeelightCodec.stateProps)]) }
+        }
+
+        studio.onReady = { [weak self] ready in
+            guard let self, ready else { return }
+            for light in self.lights where light.kind == .studio { self.update(light.mac) { $0.lastSeen = Date() } }
+        }
+        studio.onPress = { [weak self] press in self?.handleRemote(press) }
+        if lights.contains(where: { $0.kind == .studio }) { studio.start() }
+        NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.studio.stop()
         }
 
         let poll = Timer(timeInterval: 4, repeats: true) { [weak self] _ in self?.poll() }
@@ -196,6 +216,9 @@ final class LightStore: ObservableObject {
         UserDefaults.standard.set(softnessChoice, forKey: Self.softnessKey)
         if flowRuns.removeValue(forKey: mac) != nil { flowsChanged() }
         yeelight.close(mac)
+        studio.forget(mac)
+        whiteScenes.removeValue(forKey: mac)
+        studioShown.removeValue(forKey: mac)
         yeelightState.removeValue(forKey: mac)
         yeelightSentColor.removeValue(forKey: mac)
         persistKnownLights()
@@ -348,6 +371,11 @@ final class LightStore: ObservableObject {
             }
             let dips = "300,\(step),1,300,\(step),\(light.dimming)"
             _ = yeelight.send(mac, [(Self.yeelightCommandID, "start_cf", [4, 0, dips])])
+        case .studio:
+            // Off for half a second and back: the lamp has nothing gentler that it obeys at once.
+            guard let remote = light.remote else { return }
+            studio.send(remote, light.isOn ? StudioCommand.off : StudioCommand.on)
+            studio.send(remote, light.isOn ? StudioCommand.on : StudioCommand.off)
         }
     }
 
@@ -447,6 +475,7 @@ final class LightStore: ObservableObject {
     /// Advances every running flow one small step. Steps are sent unacknowledged: a lost one is
     /// simply superseded by the next. A flow pauses while all its lamps are off or unreachable.
     private func tickFlows() {
+        tickWhiteScenes()
         guard !flowRuns.isEmpty else { return }
         let current = Date()
         func isLit(_ mac: String) -> Bool {
@@ -496,6 +525,9 @@ final class LightStore: ObservableObject {
                 if yeelight.send(mac, [(Self.yeelightCommandID, step.method, step.params)], reserve: 6) {
                     lastFlowStep[mac] = current
                 }
+            case .studio:
+                // White only: colour flows leave it as it is.
+                continue
             }
         }
     }
@@ -634,6 +666,16 @@ final class LightStore: ObservableObject {
         colourPush -= move
         let position = clock.position + move
         flowClocks[id] = (position, clock.lastTick)
+        // A studio light in plain white breathes with the beat: a small lift, never a flash.
+        for light in lights where light.kind == .studio && light.isOn && light.isOnline(now: now) && pending[light.mac] == nil {
+            guard case .white = light.mode else { continue }
+            let lift = [ShowStyle.soft: 0.05, .medium: 0.10, .strong: 0.20][showStyle] ?? 0.10
+            let top = min(100, Double(light.dimming) * (1 + lift)), low = top / (1 + lift)
+            let dimming = max(1, Int((low + (top - low) * swell).rounded()))
+            guard dimming != lastSwellDimming[light.mac] else { continue }
+            lastSwellDimming[light.mac] = dimming
+            sendStudio(light, dimming: dimming)
+        }
         for (mac, run) in flowRuns where run.id == id {
             guard let light = lights.first(where: { $0.mac == mac }), light.kind == .wiz, light.isOn, light.isOnline(now: now),
                   pending[mac] == nil, inflight[mac] == nil
@@ -669,6 +711,10 @@ final class LightStore: ObservableObject {
         endSwell()
         let macs = pulsing
         pulsing = []
+        // Studio lights go back to the brightness on their cards; the beat never changed that.
+        for light in lights where light.kind == .studio && light.isOn && lastSwellDimming[light.mac] != nil {
+            if case .white = light.mode { sendStudio(light) }
+        }
         lastSwellDimming = [:]
         stripBusyUntil = [:]
         let levels = stripLevel
@@ -680,6 +726,8 @@ final class LightStore: ObservableObject {
                 transport?.send(["method": "setPilot", "params": ["dimming": light.dimming]], to: light.ip)
             case .yeelight:
                 if levels[mac] != nil { _ = yeelight.send(mac, [(Self.yeelightCommandID, "set_bright", [light.dimming, "smooth", 600])]) }
+            case .studio:
+                break
             }
         }
     }
@@ -688,10 +736,10 @@ final class LightStore: ObservableObject {
     private func flowsChanged() {
         flowClocks = flowClocks.filter { clock in flowRuns.contains { $0.value.id == clock.key } }
         UserDefaults.standard.set(flowRuns.mapValues { $0.id }, forKey: Self.flowsKey)
-        if flowRuns.isEmpty, let activity = flowActivity {
+        if flowRuns.isEmpty, whiteScenes.isEmpty, let activity = flowActivity {
             ProcessInfo.processInfo.endActivity(activity)
             flowActivity = nil
-        } else if !flowRuns.isEmpty, flowActivity == nil {
+        } else if !(flowRuns.isEmpty && whiteScenes.isEmpty), flowActivity == nil {
             flowActivity = ProcessInfo.processInfo.beginActivity(options: .userInitiatedAllowingIdleSystemSleep,
                                                                  reason: "Animating a light flow")
         }
@@ -733,6 +781,13 @@ final class LightStore: ObservableObject {
                 // lands much later than it was given would be a surprise.
                 let waited = current.timeIntervalSince(localChangeAt[mac] ?? .distantPast)
                 if sendToYeelight(light, params) || waited > 6 { pending[mac] = nil }
+            case .studio:
+                // The model already holds what was asked for; the transport sends the latest of it.
+                // While a white scene plays, its next step carries a new brightness.
+                if !(light.isOn && whiteScenes[mac] != nil) { sendStudio(light) }
+                studioShown[mac] = nil
+                pending[mac] = nil
+                persistKnownLights()
             }
         }
 
@@ -760,6 +815,152 @@ final class LightStore: ObservableObject {
         for light in known {
             yeelight.open(light.mac, ip: light.ip)
         }
+        // A studio light never answers; it counts as reachable while Bluetooth is on.
+        if studio.isReady {
+            for light in lights where light.kind == .studio { update(light.mac) { $0.lastSeen = now } }
+        }
+    }
+
+    // MARK: - Studio lights
+
+    /// Starts one of the white scenes on a studio light, from the white it has now.
+    func setWhiteScene(_ mac: String, _ id: Int) {
+        guard let light = lights.first(where: { $0.mac == mac }), light.hasWhiteScenes, WhiteScene.named(id) != nil else { return }
+        var base = whiteScenes[mac]?.base ?? 4600
+        if case .white(let kelvin) = light.mode { base = kelvin }
+        update(mac) {
+            $0.mode = .scene(id: id)
+            $0.isOn = true
+        }
+        whiteScenes[mac] = (id, Date(), base)
+        studioShown[mac] = nil
+        flowsChanged()
+        localChangeAt[mac] = Date()
+    }
+
+    private func tickWhiteScenes() {
+        guard !whiteScenes.isEmpty else { return }
+        let now = Date()
+        for (mac, run) in whiteScenes {
+            guard let light = lights.first(where: { $0.mac == mac }), light.isOn, light.isOnline(now: now),
+                  let scene = WhiteScene.named(run.id), pending[mac] == nil
+            else { continue }
+            var flicker = candle[mac] ?? (0.5, 0.5)
+            if abs(flicker.target - flicker.value) < 0.05 { flicker.target = Double.random(in: 0...1) }
+            flicker.value += (flicker.target - flicker.value) * 0.25
+            candle[mac] = flicker
+            let look = scene.look(at: now.timeIntervalSince(run.started), base: run.base, noise: flicker.value)
+            if look.finished {
+                // Sunrise is over: the light stays in the white it reached.
+                setKelvin(mac, look.kelvin)
+                continue
+            }
+            sendStudioIfVisible(light, dimming: max(1, Int((Double(light.dimming) * look.share).rounded())), kelvin: look.kelvin)
+        }
+    }
+
+    /// Sends a studio light a brightness and white only when its LED levels change, so a slow
+    /// scene costs a packet only when there is something to show; the steps stay as small as the lamp allows.
+    private func sendStudioIfVisible(_ light: Light, dimming: Int, kelvin: Int? = nil) {
+        var white = whiteScenes[light.mac]?.base ?? 4600
+        if case .white(let value) = light.mode { white = value }
+        let levels = StudioCodec.levels(dimming: dimming, kelvin: kelvin ?? white)
+        if let shown = studioShown[light.mac],
+           shown.cold == levels.cold, shown.warm == levels.warm { return }
+        studioShown[light.mac] = levels
+        sendStudio(light, dimming: dimming, kelvin: kelvin ?? white)
+    }
+
+    /// Sends a studio light the state the model holds for it, or the given brightness and white.
+    private func sendStudio(_ light: Light, dimming: Int? = nil, kelvin: Int? = nil) {
+        guard let remote = light.remote else { return }
+        var white = 4600
+        switch light.mode {
+        case .white(let value): white = value
+        case .scene: white = whiteScenes[light.mac]?.base ?? white
+        case .flow, .color, .unknown: break
+        }
+        let levels = StudioCodec.levels(dimming: dimming ?? light.dimming, kelvin: kelvin ?? white)
+        studio.set(remote, on: light.isOn, cold: levels.cold, warm: levels.warm)
+    }
+
+    /// Waits up to a minute for a press on a studio light's remote, and adds that light.
+    func learnRemote() {
+        studio.start()
+        learningRemote = true
+        learningEnd?.cancel()
+        let end = DispatchWorkItem { [weak self] in self?.learningRemote = false }
+        learningEnd = end
+        DispatchQueue.main.asyncAfter(deadline: .now() + 60, execute: end)
+    }
+
+    func stopLearningRemote() {
+        learningEnd?.cancel()
+        learningRemote = false
+    }
+
+    /// A press on a remote: learnt while the app is listening for one, and mirrored on the card of
+    /// the light it belongs to, so the card keeps showing what the lamp does.
+    private func handleRemote(_ press: StudioPress) {
+        func same(_ a: StudioRemote, _ b: StudioRemote) -> Bool { a.uid == b.uid && a.index == b.index && a.deviceType == b.deviceType }
+        var light = lights.first { $0.remote.map { same($0, press.remote) } ?? false }
+        if light == nil, learningRemote {
+            var added = Light.studio(press.remote)
+            added.lastSeen = Date()
+            lights.append(added)
+            sortLights()
+            stopLearningRemote()
+            light = added
+        }
+        guard let light, let remote = light.remote else { return }
+        let mac = light.mac
+        let span = StudioCodec.kelvinRange.upperBound - StudioCodec.kelvinRange.lowerBound
+        func white(_ cold: UInt8, _ warm: UInt8) {
+            let look = StudioCodec.look(cold: cold, warm: warm)
+            update(mac) {
+                $0.isOn = cold > 0 || warm > 0
+                $0.dimming = look.dimming
+                $0.mode = .white(kelvin: look.kelvin)
+            }
+        }
+        func shownKelvin() -> Int {
+            if case .white(let value) = lights.first(where: { $0.mac == mac })?.mode { return value }
+            return 4600
+        }
+        switch press.command {
+        case StudioCommand.on:
+            update(mac) { $0.isOn = true }
+        case StudioCommand.off:
+            update(mac) { $0.isOn = false }
+        case StudioCommand.levels:
+            // The first argument says what the button does (codes as in ha-ble-adv's fanlamp.py).
+            switch press.args.0 {
+            case 0x00, 0x40: white(press.args.1, press.args.2)
+            case 0x01: white(127, 127)
+            case 0x02: white(255, 255)
+            case 0x14, 0x28:
+                let step = press.args.0 == 0x14 ? 10 : -10
+                update(mac) { $0.dimming = min(max($0.dimming + step, 1), 100); $0.isOn = true }
+            case 0x18, 0x24:
+                // Which way is warmer was not checked on the lamp; 0x18 is taken as cooler.
+                let step = (press.args.0 == 0x18 ? 1 : -1) * span / 10
+                let kelvin = min(max(shownKelvin() + step, StudioCodec.kelvinRange.lowerBound), StudioCodec.kelvinRange.upperBound)
+                update(mac) { $0.mode = .white(kelvin: kelvin); $0.isOn = true }
+            default:
+                return
+            }
+        case StudioCommand.night:
+            // Both LEDs at a tenth.
+            white(26, 26)
+        default:
+            // Steps of another size, and buttons for lights this lamp doesn't have: nothing to show for them.
+            return
+        }
+        guard let shown = lights.first(where: { $0.mac == mac }) else { return }
+        let levels = StudioCodec.levels(dimming: shown.dimming, kelvin: shownKelvin())
+        studio.heardFromRemote(remote, on: shown.isOn, cold: levels.cold, warm: levels.warm)
+        pending[mac] = nil
+        persistKnownLights()
     }
 
     // MARK: - Yeelight
@@ -958,6 +1159,9 @@ final class LightStore: ObservableObject {
         change(&light)
         // Anything that takes the lamp out of flow mode (a preset, another colour, another app) ends the flow.
         if case .scene = light.mode {} else { light.sceneSpeed = nil }
+        if case .scene(let id) = light.mode, id == whiteScenes[mac]?.id {} else if whiteScenes.removeValue(forKey: mac) != nil {
+            DispatchQueue.main.async { [weak self] in self?.flowsChanged() }
+        }
         if case .flow = light.mode {} else {
             light.flowColor = nil
             if light.mode != .unknown, flowRuns.removeValue(forKey: mac) != nil { flowsChanged() }
@@ -978,9 +1182,17 @@ final class LightStore: ObservableObject {
 
     /// Remembered lights show up immediately (as offline) even before they answer.
     private func persistKnownLights() {
-        let known = lights.map {
-            ["mac": $0.mac, "ip": $0.ip, "module": $0.module ?? "", "kind": $0.kind.rawValue,
-             "methods": $0.methods.sorted().joined(separator: " ")]
+        let known = lights.map { light -> [String: String] in
+            var entry = ["mac": light.mac, "ip": light.ip, "module": light.module ?? "", "kind": light.kind.rawValue,
+                         "methods": light.methods.sorted().joined(separator: " ")]
+            // A studio light can't be asked what it shows, so the last state it was given is kept.
+            if light.kind == .studio {
+                entry["on"] = light.isOn ? "1" : "0"
+                entry["dimming"] = String(light.dimming)
+                if case .white(let kelvin) = light.mode { entry["kelvin"] = String(kelvin) }
+                if let base = whiteScenes[light.mac]?.base { entry["kelvin"] = String(base) }
+            }
+            return entry
         }
         UserDefaults.standard.set(known, forKey: Self.knownKey)
     }
@@ -989,7 +1201,17 @@ final class LightStore: ObservableObject {
         guard let known = UserDefaults.standard.array(forKey: Self.knownKey) as? [[String: String]] else { return }
         for entry in known {
             guard let mac = entry["mac"], let ip = entry["ip"] else { continue }
-            var light = entry["kind"] == LightKind.yeelight.rawValue ? Light.yeelight(key: mac, ip: ip) : Light(mac: mac, ip: ip)
+            var light: Light
+            switch LightKind(rawValue: entry["kind"] ?? "") {
+            case .yeelight: light = .yeelight(key: mac, ip: ip)
+            case .studio:
+                guard let remote = StudioRemote(key: mac) else { continue }
+                light = .studio(remote)
+                light.isOn = entry["on"] == "1"
+                light.dimming = Int(entry["dimming"] ?? "") ?? 100
+                if let kelvin = Int(entry["kelvin"] ?? "") { light.mode = .white(kelvin: kelvin) }
+            default: light = Light(mac: mac, ip: ip)
+            }
             light.module = entry["module"].flatMap { $0.isEmpty ? nil : $0 }
             light.methods = Set((entry["methods"] ?? "").split(separator: " ").map(String.init))
             light.lastSeen = .distantPast
@@ -1002,7 +1224,7 @@ final class LightStore: ObservableObject {
         softnessChoice = defaults.dictionary(forKey: Self.softnessKey) as? [String: Int] ?? [:]
         let saved = defaults.dictionary(forKey: Self.flowsKey) as? [String: String] ?? [:]
         for light in lights {
-            guard let flow = saved[light.mac].flatMap(LightFlow.named) else { continue }
+            guard light.supportsColor, let flow = saved[light.mac].flatMap(LightFlow.named) else { continue }
             flowRuns[light.mac] = (flow.id, freePlace(for: light, in: flow))
             flowClocks[flow.id] = (0, Date())
         }

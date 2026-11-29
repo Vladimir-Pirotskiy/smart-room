@@ -30,6 +30,8 @@
     <string>Smart Room asks Spotify what is playing, to colour the lights after its cover.</string>
     <key>NSAudioCaptureUsageDescription</key>
     <string>Smart Room listens to the music the Mac is playing so the lights can move with its beat. Nothing is recorded or kept.</string>
+    <key>NSBluetoothAlwaysUsageDescription</key>
+    <string>Smart Room controls a studio light the way its Bluetooth remote does, and listens to the remote so the app shows what the light is doing.</string>
     <key>NSLocalNetworkUsageDescription</key>
     <string>Smart Room finds the smart lights on your Wi‑Fi network and controls them.</string>
 </dict>

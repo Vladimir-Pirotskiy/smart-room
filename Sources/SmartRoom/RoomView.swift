@@ -14,6 +14,7 @@ struct RoomView: View {
                 header
                 if store.lights.isEmpty {
                     emptyState
+                    studioLearning
                 } else {
                     presets
                     if store.onlineLights.filter(\.supportsColor).count > 1 { pairScenes }
@@ -23,6 +24,7 @@ struct RoomView: View {
                         LightCard(light: light)
                     }
                     automation
+                    studioLearning
                     Text("Missing a light? Switch it on at the wall and it will show up here by itself.")
                         .font(.footnote)
                         .foregroundStyle(.tertiary)
@@ -170,6 +172,28 @@ struct RoomView: View {
         .padding(.horizontal, 18)
         .padding(.vertical, 14)
         .glassEffect(.regular, in: .rect(cornerRadius: 26))
+    }
+
+    /// Studio lights don't announce themselves: the app learns one from a press on its remote.
+    @ViewBuilder private var studioLearning: some View {
+        if store.learningRemote {
+            HStack(spacing: 10) {
+                ProgressView().controlSize(.small)
+                Text("Press any button on the studio light's remote, near this Mac.")
+                    .font(.callout)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 4)
+                Button("Cancel") { store.stopLearningRemote() }
+                    .buttonStyle(.glass)
+            }
+            .padding(.horizontal, 18)
+            .padding(.vertical, 12)
+            .glassEffect(.regular, in: .rect(cornerRadius: 26))
+        } else {
+            Button("Add a studio light with a Bluetooth remote…", systemImage: "plus") { store.learnRemote() }
+                .buttonStyle(.glass)
+                .help("Smart Room listens for one press on the light's remote, then controls the light the way the remote does.")
+        }
     }
 
     private var music: some View {
@@ -375,7 +399,8 @@ struct LightCard: View {
                     if value != light.dimming { store.setDimming(light.mac, value) }
                 }
                 if light.supportsWhiteTemperature {
-                    panelPicker
+                    // A white-only light has one panel: no tabs to choose from.
+                    if light.supportsColor || light.supportsScenes || light.hasWhiteScenes { panelPicker }
                     switch store.panel(for: light) {
                     case .white: temperaturePill
                     case .color: colorRow
@@ -442,7 +467,7 @@ struct LightCard: View {
             }
             .contentShape(Rectangle())
             .onTapGesture(count: 2) { store.beginRename(light) }
-            .help("\(light.kindLabel) · \(light.ip) — double-click to rename")
+            .help("\(light.kindLabel) · \(light.address) — double-click to rename")
 
             Spacer(minLength: 4)
 
@@ -476,7 +501,7 @@ struct LightCard: View {
     private var panelPicker: some View {
         var options: [(panel: LightPanel, title: String)] = [(.white, "White")]
         if light.supportsColor { options.append((.color, "Color")) }
-        if light.supportsScenes {
+        if light.supportsScenes || light.hasWhiteScenes {
             options.append((.scenes, "Scenes"))
         } else if light.supportsColor {
             options.append((.scenes, "Flows"))
@@ -516,6 +541,7 @@ struct LightCard: View {
                     }
                 }
             }
+            if light.hasWhiteScenes { whiteScenes }
             if light.supportsScenes {
                 if both {
                     sectionLabel("Lamp scenes")
@@ -602,6 +628,34 @@ struct LightCard: View {
                 .menuIndicator(.hidden)
                 .help("More scenes")
             }
+        }
+    }
+
+    /// Slow scenes in white, for a light without colour.
+    private var whiteScenes: some View {
+        let current = WhiteScene.named(currentScene ?? 0)
+        return VStack(alignment: .leading, spacing: 6) {
+            Grid(horizontalSpacing: 6, verticalSpacing: 6) {
+                GridRow {
+                    ForEach(WhiteScene.all) { scene in
+                        let selected = scene.id == currentScene
+                        Button {
+                            store.setWhiteScene(light.mac, scene.id)
+                        } label: {
+                            ChipLabel(title: scene.name, colors: scene.swatch.map { Color(hex: $0) }, systemImage: nil, selected: selected)
+                        }
+                        .buttonStyle(PressableStyle())
+                        .help("\(scene.summary). Runs while Smart Room is open.")
+                        .accessibilityHint(scene.summary)
+                        .accessibilityAddTraits(selected ? .isSelected : [])
+                    }
+                }
+            }
+            Text(current.map { "\($0.summary). The brightness bar sets its top." } ?? "Slow changes of brightness and white. Set a warmth under White to stop.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.leading, 4)
         }
     }
 

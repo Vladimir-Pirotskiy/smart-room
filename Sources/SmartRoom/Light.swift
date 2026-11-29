@@ -60,11 +60,13 @@ struct RGB: Hashable {
 
 /// Which local protocol a light speaks.
 enum LightKind: String {
-    case wiz, yeelight
+    /// A white studio light driven over Bluetooth the way its remote does it (see StudioLight.swift).
+    case wiz, yeelight, studio
 }
 
 struct Light: Identifiable, Equatable {
-    /// The light's unique key: the MAC address of a WiZ lamp, "yeelight-<device id>" for a Yeelight one.
+    /// The light's unique key: the MAC address of a WiZ lamp, "yeelight-<device id>" for a Yeelight
+    /// one, "studio-…" with its remote's identity for a studio light (see `StudioRemote`).
     let mac: String
     var ip: String
     var kind = LightKind.wiz
@@ -94,6 +96,7 @@ struct Light: Identifiable, Equatable {
         switch kind {
         case .wiz: return module.map { $0.contains("RGB") } ?? true
         case .yeelight: return methods.isEmpty || methods.contains("set_rgb")
+        case .studio: return false
         }
     }
 
@@ -101,8 +104,18 @@ struct Light: Identifiable, Equatable {
         switch kind {
         case .wiz: return module.map { $0.contains("RGB") || $0.contains("TW") } ?? true
         case .yeelight: return methods.isEmpty || methods.contains("set_ct_abx")
+        case .studio: return true
         }
     }
+
+    /// Slow scenes in white that the app plays on a light without colour (see `WhiteScene`).
+    var hasWhiteScenes: Bool { kind == .studio }
+
+    /// The light's remote, for a studio light.
+    var remote: StudioRemote? { kind == .studio ? StudioRemote(key: mac) : nil }
+
+    /// Where the light is reached, for the card's tooltip.
+    var address: String { kind == .studio ? "Bluetooth" : ip }
 
     /// The numbered built-in scenes are a WiZ feature.
     var supportsScenes: Bool { kind == .wiz }
@@ -123,6 +136,8 @@ struct Light: Identifiable, Equatable {
         case .yeelight:
             if isStrip { return "Yeelight · light strip" }
             return supportsColor ? "Yeelight · color" : "Yeelight"
+        case .studio:
+            return "Studio light · Bluetooth"
         }
     }
 
@@ -130,6 +145,7 @@ struct Light: Identifiable, Equatable {
         switch kind {
         case .wiz: return "WiZ \(mac.suffix(4).uppercased())"
         case .yeelight: return isStrip ? "Light Strip" : "Yeelight \(mac.suffix(4).uppercased())"
+        case .studio: return "Studio Light"
         }
     }
 
@@ -145,7 +161,7 @@ struct Light: Identifiable, Equatable {
             return color.display(softness: softness)
         case .scene(let id):
             // A scene has no single colour; its swatch is the closest honest hint.
-            guard let hex = WizScene.all.first(where: { $0.id == id })?.swatch.first else { return (1.0, 0.78, 0.35) }
+            guard let hex = WizScene.all.first(where: { $0.id == id })?.swatch.first ?? WhiteScene.named(id)?.swatch.first else { return (1.0, 0.78, 0.35) }
             return (Double((hex >> 16) & 0xFF) / 255, Double((hex >> 8) & 0xFF) / 255, Double(hex & 0xFF) / 255)
         case .unknown: return (1.0, 0.78, 0.35)
         }
@@ -180,7 +196,7 @@ struct Light: Identifiable, Equatable {
         switch mode {
         case .white(let kelvin): return "\(kelvin)K"
         case .color: return "Color"
-        case .scene(let id): return WizScene.name(for: id)
+        case .scene(let id): return WhiteScene.named(id)?.name ?? WizScene.name(for: id)
         case .flow(let id): return LightFlow.named(id).map { "\($0.name) flow" } ?? "Flow"
         case .unknown: return ""
         }
@@ -429,7 +445,7 @@ struct RoomPreset: Identifiable {
         RoomPreset(id: "evening", name: "Evening", icon: "sunset.fill", dimming: 60, kelvin: 2700, sceneId: nil),
         RoomPreset(id: "movie", name: "Movie", icon: "film", dimming: 15, kelvin: 2200, sceneId: nil),
         RoomPreset(id: "night", name: "Night", icon: "moon.fill", dimming: 10, kelvin: 2200, sceneId: 14),
-        RoomPreset(id: "dream", name: "Dream", icon: "sparkles", dimming: 70, kelvin: nil, sceneId: nil, flowId: "violet"),
+        RoomPreset(id: "dream", name: "Dream", icon: "sparkles", dimming: 70, kelvin: 2700, sceneId: nil, flowId: "violet"),
     ]
 }
 
