@@ -63,7 +63,7 @@ No account, no cloud, no API key. Nothing leaves the local network except the do
 | `Sources/SmartRoom/StatusItem.swift`, `MenuBarIcon.swift`, `DockPresence.swift` | Menu bar item and Dock behaviour. |
 | `Resources/karabiner/smart-room.json` | Karabiner-Elements rule: F13–F19 and the Clear key. |
 | `Resources/icon/` | Script and Swift source that draw the app icon. |
-| `build.sh` | Builds the Swift package and wraps it into `build/Smart Room.app`. |
+| `build.sh` | Builds the Swift package and wraps it into `build/Smart Room.app`; with `--install`, also into `/Applications`. |
 
 One Swift package, one executable target, about 5,000 lines, no dependencies outside the system frameworks.
 
@@ -74,9 +74,10 @@ Built for macOS 26 or later (the package's minimum target) and tested on 27.2. N
 ```sh
 git clone https://github.com/Vladimir-Pirotskiy/smart-room.git
 cd smart-room
-./build.sh
-open "build/Smart Room.app"
+./build.sh --install    # builds, copies the app to /Applications and opens it
 ```
+
+Without `--install` the app stays in `build/Smart Room.app`; open it from there.
 
 On the lamps:
 
@@ -171,6 +172,7 @@ The brightness the user chose is kept on disk while the show runs, and restored 
 
 ```sh
 ./build.sh                                              # release build and app bundle
+./build.sh --install                                    # the same, then replace and open /Applications/Smart Room.app
 swift build                                             # debug build of the executable
 SMARTROOM_TRACE=1 "build/Smart Room.app/Contents/MacOS/SmartRoom"   # log every packet and beat to stderr
 ```
