@@ -23,10 +23,10 @@
 </p>
 
 <p align="center">
-  <img src="docs/hero.png" width="920" alt="Three captures of the Smart Room window, each tinted by the lights: warm white for the Day preset, teal for the Spotify scene with its beat settings open, violet for the Deep Violet scene">
+  <img src="docs/hero.png" width="920" alt="Three captures of the Smart Room window, each tinted by the lights: warm white for the Day preset, magenta for the Spotify scene with its colour set and show settings open, violet for the Deep Violet scene">
 </p>
 
-<p align="center"><sub>The window takes the colour the lights are showing. Left to right: the Day preset, the Spotify scene with its beat settings, the Deep Violet scene.</sub></p>
+<p align="center"><sub>The window takes the colour the lights are showing. Left to right: the Day preset, the Spotify scene with its colours and kind of show, the Deep Violet scene.</sub></p>
 
 The vendor apps each control one brand, live on the phone, and go through the cloud. This app sits in the menu bar of the Mac you are already working on, talks to the lamps directly (UDP for WiZ, TCP for Yeelight), and treats the room as one thing: one key press changes every light, and a scene gives each light its own part instead of the same colour twice.
 
@@ -179,6 +179,7 @@ The brightness the user chose is kept on disk while the show runs, and restored 
 ./build.sh --install                                    # the same, then replace and open /Applications/Smart Room.app
 swift build                                             # debug build of the executable
 SMARTROOM_TRACE=1 "build/Smart Room.app/Contents/MacOS/SmartRoom"   # log every packet and beat to stderr
+open --env SMARTROOM_HIDE_TRACK=1 "build/Smart Room.app"   # leave the track's name out of the window, for captures
 ```
 
 Command-line checks, all through the same code paths as the app:

@@ -112,7 +112,12 @@ final class SpotifyLink {
 
     private func describe(_ title: (playing: Bool, text: String)) {
         let colours = MusicPalette.chosen.map { "\($0.name) colours" } ?? "Colours of the cover"
-        show(title.playing ? "\(colours): \(title.text)" : "Paused: \(title.text). The colours hold still until it plays again", holds: !title.playing)
+        // For window captures that should not show what is being listened to.
+        if ProcessInfo.processInfo.environment["SMARTROOM_HIDE_TRACK"] != nil {
+            show(title.playing ? colours : "Paused. The colours hold still until it plays again", holds: !title.playing)
+        } else {
+            show(title.playing ? "\(colours): \(title.text)" : "Paused: \(title.text). The colours hold still until it plays again", holds: !title.playing)
+        }
         Self.isPlaying = title.playing
     }
 
