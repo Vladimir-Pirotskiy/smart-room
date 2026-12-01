@@ -11,6 +11,10 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/Vladimir-Pirotskiy/smart-room/actions/workflows/build.yml"><img src="https://github.com/Vladimir-Pirotskiy/smart-room/actions/workflows/build.yml/badge.svg" alt="Build"></a>
+</p>
+
+<p align="center">
   <a href="#what-it-does">What it does</a> ·
   <a href="#quickstart">Quickstart</a> ·
   <a href="#keyboard">Keyboard</a> ·

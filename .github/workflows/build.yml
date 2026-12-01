@@ -1,0 +1,24 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build:
+    # The package needs the macOS 26 SDK.
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+      - name: Toolchain
+        run: |
+          sw_vers
+          swift --version
+      - name: Build the app bundle
+        run: ./build.sh
+      - name: Check the bundle
+        run: |
+          test -x "build/Smart Room.app/Contents/MacOS/SmartRoom"
+          codesign --verify "build/Smart Room.app"
+          plutil -lint "build/Smart Room.app/Contents/Info.plist"
