@@ -224,7 +224,10 @@ enum CoverPalette {
             bins[Int(color.h * 36) % 36] += color.s * color.s * color.b
         }
         guard bins.reduce(0, +) > Double(side * side) * 0.02 else { return nil }
-        let score = (0..<36).map { bins[($0 + 35) % 36] / 2 + bins[$0] + bins[($0 + 1) % 36] / 2 }
+        let score: [Double] = (0..<36).map { (bin: Int) -> Double in
+            let before: Double = bins[(bin + 35) % 36], after: Double = bins[(bin + 1) % 36]
+            return bins[bin] + (before + after) / 2
+        }
 
         // The strongest colours that are at least 40° apart, weak ones dropped.
         var picks: [Int] = []
